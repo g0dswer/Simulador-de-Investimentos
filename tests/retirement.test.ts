@@ -83,9 +83,7 @@ describe("núcleo de aposentadoria", () => {
 
     expect(result.projection.retirementBalance).toBe(0);
     expect(result.projection.totalWithdrawalShortfall).toBe(6_000);
-    expect(result.diagnostics).toContain(
-      "ativos ilíquidos não foram usados para financiar retiradas",
-    );
+    expect(result.diagnostics).toContain("illiquidNotUsed");
     expect(result.projection.illiquidAssets).toBe(1_000_000);
   });
 
@@ -120,7 +118,7 @@ describe("núcleo de aposentadoria", () => {
     expect(result.preserve.available).toBe(false);
     expect(result.preserve.requiredReserve).toBeNull();
     expect(result.preserve.maxMonthlyWithdrawal).toBeNull();
-    expect(result.preserve.reason).toMatch(/taxa real mensal positiva/);
+    expect(result.preserve.reason).toBe("perpetuityConditions");
   });
 
   it("marca entradas inválidas e nunca lança para dados de runtime corrompidos", () => {

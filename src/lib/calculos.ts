@@ -1,8 +1,10 @@
-export const fmtBRL = (v: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
+import type { Locale } from "../i18n/format";
 
-export const fmtPct = (v: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 2 }).format(v);
+export const fmtBRL = (v: number, locale: Locale = "pt-BR") =>
+  new Intl.NumberFormat(locale, { style: "currency", currency: "BRL" }).format(v);
+
+export const fmtPct = (v: number, locale: Locale = "pt-BR") =>
+  new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 }).format(v);
 
 const MAX_HORIZONTE_MESES = 120_000;
 const MAX_APORTE_MENSAL = 1e12;
@@ -21,14 +23,17 @@ export function anosParaMeses(anos: number): number {
   return Number.isFinite(meses) ? Math.floor(meses) : Number.POSITIVE_INFINITY;
 }
 
-export function mesesParaAnosMeses(totalMeses: number) {
+export function mesesParaAnosMeses(totalMeses: number, locale: Locale = "pt-BR") {
+  const palavras = locale === "en"
+    ? { ano: "year", anos: "years", mes: "month", meses: "months", e: " and " }
+    : { ano: "ano", anos: "anos", mes: "mês", meses: "meses", e: " e " };
   const mesesTotais = Number.isFinite(totalMeses) && totalMeses > 0 ? Math.floor(totalMeses) : 0;
   const anos = Math.floor(mesesTotais / 12);
   const meses = mesesTotais % 12;
   const partes: string[] = [];
-  if (anos > 0) partes.push(`${anos} ${anos === 1 ? "ano" : "anos"}`);
-  partes.push(`${meses} ${meses === 1 ? "mês" : "meses"}`);
-  return partes.join(" e ");
+  if (anos > 0) partes.push(`${anos} ${anos === 1 ? palavras.ano : palavras.anos}`);
+  partes.push(`${meses} ${meses === 1 ? palavras.mes : palavras.meses}`);
+  return partes.join(palavras.e);
 }
 
 export function parseInflacaoTabela(str: string): number[] {

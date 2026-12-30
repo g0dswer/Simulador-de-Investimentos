@@ -14,11 +14,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { fmtBRL, fmtPct } from "./lib/calculos";
+import { type Messages, useI18n } from "./i18n";
 import type { PlannerConfig } from "./lib/planner";
 import {
   analyzeRetirement,
   type RetirementConfig as EngineRetirementConfig,
+  type RetirementIssue,
+  type RetirementReason,
 } from "./lib/retirement";
 import "./retirement-dashboard.css";
 
@@ -109,10 +111,10 @@ type RetirementModel = {
   preserveMonthly: number | null;
   preserveTarget: number | null;
   preserveTargetReal: number | null;
-  preserveReason?: string;
+  preserveReason?: RetirementReason;
   withdrawalShortfall: number;
   depletionAge: number | null;
-  error?: string;
+  error?: RetirementIssue[];
 };
 
 type ReportPoint = ProjectionPoint & { label: string };
@@ -133,17 +135,43 @@ const safeNumber = (
 const idFor = () =>
   `cf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-const formatMoney = (value: number) =>
-  Number.isFinite(value) ? fmtBRL(value) : "—";
-const formatPercent = (value: number) =>
-  Number.isFinite(value) ? fmtPct(value) : "—";
-const formatMaybeMoney = (value: number | null | undefined) =>
-  value === null || value === undefined ? "Não disponível" : formatMoney(value);
-const axisMoney = (value: number) =>
-  new Intl.NumberFormat("pt-BR", {
-    notation: "compact",
-    maximumFractionDigits: 1,
-  }).format(value);
+/** Translated texts and formatters shared by the dashboard and its reports. */
+const useRetirementText = () => {
+  const { messages, money, percent, compactNumber } = useI18n();
+  const msg = messages.retirement;
+  const formatMoney = (value: number) =>
+    Number.isFinite(value) ? money(value) : "—";
+  const formatPercent = (value: number) =>
+    Number.isFinite(value) ? percent(value) : "—";
+  const formatMaybeMoney = (value: number | null | undefined) =>
+    value === null || value === undefined
+      ? msg.notAvailable
+      : formatMoney(value);
+  return {
+    msg,
+    formatMoney,
+    formatPercent,
+    formatMaybeMoney,
+    axisMoney: compactNumber,
+  };
+};
+
+/** Kept as a key so a message on screen follows a language change. */
+type Notice = {
+  key: keyof Messages["retirement"]["notices"];
+  name?: string;
+};
+
+const issueText = (msg: Messages["retirement"], issue: RetirementIssue) => {
+  switch (issue.code) {
+    case "mustExceed":
+      return msg.issues.mustExceed(issue.field, issue.other);
+    case "overflow":
+      return msg.issues.overflow();
+    default:
+      return msg.issues[issue.code](issue.field);
+  }
+};
 
 const defaultValues = (config: PlannerConfig): RetirementValues => {
   const startingRate = clamp(config.rate * 100, -99, 1000);
@@ -381,7 +409,10 @@ const isRetirementValues = (value: unknown): value is RetirementValues => {
   );
 };
 
-const readScenarios = (fallback: RetirementValues): RetirementScenario[] => {
+const readScenarios = (
+  fallback: RetirementValues,
+  unnamed: string,
+): RetirementScenario[] => {
   try {
     const raw = JSON.parse(
       localStorage.getItem(SCENARIO_STORAGE_KEY) ?? "null",
@@ -395,7 +426,7 @@ const readScenarios = (fallback: RetirementValues): RetirementScenario[] => {
       .slice(0, 30)
       .map((scenario) => ({
         id: scenario.id,
-        name: scenario.name.slice(0, 80) || "Cenário sem nome",
+        name: scenario.name.slice(0, 80) || unnamed,
         savedAt: scenario.savedAt,
         values: normalizeValues(scenario.values, fallback),
       }));
@@ -559,7 +590,7 @@ const buildRetirementModel = (values: RetirementValues): RetirementModel => {
       projection.depletionMonth === null
         ? null
         : values.currentAge + projection.depletionMonth / 12,
-    error: projection.valid ? undefined : projection.errors.join("; "),
+    error: projection.valid ? undefined : projection.errors,
   };
 };
 
@@ -574,7 +605,7 @@ const sampleReport = (
     sampled.push(final);
   return sampled.map((point) => ({
     ...point,
-    label: `${point.age.toFixed(0)} anos`,
+    label: point.age.toFixed(0),
   }));
 };
 
@@ -710,24 +741,33 @@ export default function RetirementDashboard({
   initialConfig,
   onChange,
 }: RetirementDashboardProps) {
+  const { msg, formatMoney, formatPercent, formatMaybeMoney, axisMoney } =
+    useRetirementText();
   const [values, setValues] = useState<RetirementValues>(() =>
     defaultValues(initialConfig),
   );
   const initialValuesRef = useRef(values);
   const [scenarios, setScenarios] = useState<RetirementScenario[]>(() =>
-    readScenarios(initialValuesRef.current),
+    readScenarios(initialValuesRef.current, msg.unnamedScenario),
   );
   const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(
     null,
   );
-  const [scenarioName, setScenarioName] = useState(
-    "Meu plano de aposentadoria",
+  // Until the user types a name, the suggested one follows the language.
+  const [typedName, setScenarioName] = useState<string | null>(null);
+  const [newScenarioNumber, setNewScenarioNumber] = useState<number | null>(
+    null,
   );
+  const scenarioName =
+    typedName ??
+    (newScenarioNumber === null
+      ? msg.defaultScenarioName
+      : msg.scenarioNumber(newScenarioNumber));
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [report, setReport] = useState<
     "diagnosis" | "evolution" | "comparison"
   >("diagnosis");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [successionOpen, setSuccessionOpen] = useState(false);
 
@@ -807,22 +847,22 @@ export default function RetirementDashboard({
 
   const startNewScenario = () => {
     setSelectedScenarioId(null);
-    setScenarioName(`Cenário ${scenarios.length + 1}`);
-    setNotice("Edite os valores e clique em Salvar para guardar este cenário.");
+    setScenarioName(null);
+    setNewScenarioNumber(scenarios.length + 1);
+    setNotice({ key: "newScenario" });
   };
 
   const saveCurrentScenario = () => {
     if (!selectedScenarioId && scenarios.length >= 30) {
-      setNotice(
-        "Limite de 30 cenários: atualize um existente ou remova um cenário antes de criar outro.",
-      );
+      setNotice({ key: "limit" });
       return;
     }
     if (model.error) {
-      setNotice("Corrija os parâmetros antes de salvar este cenário.");
+      setNotice({ key: "fixBeforeSaving" });
       return;
     }
-    const name = scenarioName.trim() || `Cenário ${scenarios.length + 1}`;
+    const name =
+      scenarioName.trim() || msg.scenarioNumber(scenarios.length + 1);
     const nextScenario: RetirementScenario = {
       id: selectedScenarioId ?? idFor(),
       name: name.slice(0, 80),
@@ -837,9 +877,9 @@ export default function RetirementDashboard({
     if (persistScenarioList(next)) {
       setSelectedScenarioId(nextScenario.id);
       setScenarioName(nextScenario.name);
-      setNotice(`“${nextScenario.name}” foi salvo neste dispositivo.`);
+      setNotice({ key: "saved", name: nextScenario.name });
     } else {
-      setNotice("Não foi possível salvar os cenários neste navegador.");
+      setNotice({ key: "saveFailed" });
     }
   };
 
@@ -847,7 +887,7 @@ export default function RetirementDashboard({
     if (!activeScenario) return;
     setValues(normalizeValues(activeScenario.values, values));
     setScenarioName(activeScenario.name);
-    setNotice(`“${activeScenario.name}” foi carregado.`);
+    setNotice({ key: "loaded", name: activeScenario.name });
   };
 
   const deleteSelectedScenario = () => {
@@ -857,16 +897,12 @@ export default function RetirementDashboard({
     );
     const persisted = persistScenarioList(next);
     if (!persisted) {
-      setNotice("Não foi possível atualizar os cenários salvos.");
+      setNotice({ key: "updateFailed" });
       return;
     }
     setCompareIds((ids) => ids.filter((id) => id !== activeScenario.id));
     setSelectedScenarioId(null);
-    setNotice(
-      persisted
-        ? `“${activeScenario.name}” foi removido.`
-        : "Não foi possível atualizar os cenários salvos.",
-    );
+    setNotice({ key: "removed", name: activeScenario.name });
   };
 
   const addCashflow = () => {
@@ -908,20 +944,11 @@ export default function RetirementDashboard({
 
   const exportReport = () => {
     if (!model.points.length || model.error) {
-      setNotice("Corrija os valores para gerar o relatório.");
+      setNotice({ key: "fixBeforeReport" });
       return;
     }
     try {
-      const header = [
-        "mes",
-        "idade",
-        "saldo_nominal",
-        "saldo_real",
-        "aportes_nominais",
-        "retiradas_nominais",
-        "aportes_reais",
-        "retiradas_reais",
-      ];
+      const header = msg.csvHeader;
       const rows = model.points.map((point) => [
         point.month,
         point.age.toFixed(2),
@@ -943,14 +970,14 @@ export default function RetirementDashboard({
       );
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = "relatorio-aposentadoria.csv";
+      anchor.download = msg.csvFile;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
       window.URL.revokeObjectURL(url);
-      setNotice("Relatório CSV exportado.");
+      setNotice({ key: "exported" });
     } catch {
-      setNotice("O navegador não permitiu exportar o relatório.");
+      setNotice({ key: "exportFailed" });
     }
   };
 
@@ -960,18 +987,15 @@ export default function RetirementDashboard({
     aportes: values.realMode ? point.contributions : point.contributions,
     retiradas: values.realMode ? point.withdrawals : point.withdrawals,
   }));
-  const unitLabel = values.realMode ? "dinheiro de hoje" : "valores futuros";
+  const unitLabel = values.realMode ? msg.realUnit : msg.nominalUnit;
 
   return (
     <div className="ret-dashboard" aria-labelledby="retirement-dashboard-title">
       <header className="ret-header">
         <div>
-          <span className="ret-eyebrow">PLANEJAMENTO DE LONGO PRAZO</span>
-          <h2 id="retirement-dashboard-title">Planejamento da aposentadoria</h2>
-          <p>
-            Organize seus ativos, renda desejada e hipóteses para entender os
-            próximos passos.
-          </p>
+          <span className="ret-eyebrow">{msg.eyebrow}</span>
+          <h2 id="retirement-dashboard-title">{msg.title}</h2>
+          <p>{msg.intro}</p>
         </div>
         <div className="ret-header-actions">
           <button
@@ -979,25 +1003,25 @@ export default function RetirementDashboard({
             className="ret-button ret-button-muted"
             onClick={startNewScenario}
           >
-            + Cenário
+            {msg.addScenario}
           </button>
           <button
             type="button"
             className="ret-button ret-button-primary"
             onClick={saveCurrentScenario}
           >
-            Salvar
+            {msg.save}
           </button>
         </div>
       </header>
 
       {notice && (
         <div className="ret-notice" role="status">
-          <span>{notice}</span>
+          <span>{msg.notices[notice.key](notice.name ?? "")}</span>
           <button
             type="button"
-            aria-label="Fechar aviso"
-            onClick={() => setNotice("")}
+            aria-label={msg.closeNotice}
+            onClick={() => setNotice(null)}
           >
             ×
           </button>
@@ -1005,21 +1029,20 @@ export default function RetirementDashboard({
       )}
       {model.error && (
         <div className="ret-error" role="alert">
-          {model.error} Ajuste os valores ou reduza o prazo.
+          {msg.modelError(
+            model.error.map((issue) => issueText(msg, issue)).join("; "),
+          )}
         </div>
       )}
       {!model.error && model.withdrawalShortfall > 0 && (
         <div className="ret-error" role="alert">
-          A reserva líquida não cobriria todas as retiradas configuradas. O
-          primeiro déficit aparece por volta dos{" "}
-          {model.depletionAge?.toFixed(0)} anos; revise a renda desejada, os
-          aportes ou a idade de aposentadoria.
+          {msg.shortfall(model.depletionAge?.toFixed(0) ?? "—")}
         </div>
       )}
 
-      <section className="ret-scenario-toolbar" aria-label="Cenários salvos">
+      <section className="ret-scenario-toolbar" aria-label={msg.savedScenarios}>
         <div className="ret-scenario-name">
-          <label htmlFor="ret-scenario-name">Nome do cenário</label>
+          <label htmlFor="ret-scenario-name">{msg.scenarioName}</label>
           <input
             id="ret-scenario-name"
             value={scenarioName}
@@ -1028,7 +1051,7 @@ export default function RetirementDashboard({
           />
         </div>
         <div className="ret-scenario-select">
-          <label htmlFor="ret-scenario-select">Cenário salvo</label>
+          <label htmlFor="ret-scenario-select">{msg.savedScenario}</label>
           <select
             id="ret-scenario-select"
             value={selectedScenarioId ?? ""}
@@ -1043,7 +1066,7 @@ export default function RetirementDashboard({
               }
             }}
           >
-            <option value="">Simulação atual</option>
+            <option value="">{msg.currentSimulation}</option>
             {scenarios.map((scenario) => (
               <option value={scenario.id} key={scenario.id}>
                 {scenario.name}
@@ -1058,7 +1081,7 @@ export default function RetirementDashboard({
             disabled={!activeScenario}
             onClick={loadSelectedScenario}
           >
-            Carregar
+            {msg.load}
           </button>
           <button
             type="button"
@@ -1066,7 +1089,7 @@ export default function RetirementDashboard({
             disabled={!activeScenario}
             onClick={deleteSelectedScenario}
           >
-            Excluir
+            {msg.delete}
           </button>
         </div>
       </section>
@@ -1074,40 +1097,40 @@ export default function RetirementDashboard({
       <div className="ret-layout">
         <div className="ret-main-column">
           <RetSection
-            title="Ativos"
-            eyebrow="PONTO DE PARTIDA"
+            title={msg.assets}
+            eyebrow={msg.startingPoint}
             action={
               <button
                 type="button"
                 className="ret-link-button"
                 onClick={() => setIsSettingsOpen((open) => !open)}
               >
-                {isSettingsOpen ? "Fechar edição" : "Editar ativos"}
+                {isSettingsOpen ? msg.closeEditing : msg.editAssets}
               </button>
             }
           >
             <div className="ret-asset-summary">
               <div className="ret-asset-metric">
-                <span>Patrimônio financeiro</span>
+                <span>{msg.financialAssets}</span>
                 <strong>{formatMoney(values.liquidAssets)}</strong>
               </div>
               <div className="ret-asset-metric">
-                <span>Patrimônio imobilizado</span>
+                <span>{msg.illiquidAssets}</span>
                 <strong>{formatMoney(values.illiquidAssets)}</strong>
               </div>
               <div
                 className="ret-asset-chart"
-                aria-label={`Patrimônio total ${formatMoney(liquidTotal)}`}
+                aria-label={msg.totalAssetsChart(formatMoney(liquidTotal))}
               >
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
                       data={[
                         {
-                          name: "Recursos financeiros",
+                          name: msg.financialResources,
                           value: values.liquidAssets,
                         },
-                        { name: "Imobilizado", value: values.illiquidAssets },
+                        { name: msg.illiquid, value: values.illiquidAssets },
                       ]}
                       dataKey="value"
                       nameKey="name"
@@ -1132,14 +1155,14 @@ export default function RetirementDashboard({
                 </ResponsiveContainer>
                 <div className="ret-donut-label">
                   <strong>{formatMoney(liquidTotal)}</strong>
-                  <span>ativos totais</span>
+                  <span>{msg.totalAssetsLabel}</span>
                 </div>
               </div>
             </div>
             <div className="ret-asset-legend">
               <span>
                 <i style={{ background: COLORS[0] }} />
-                Recursos financeiros{" "}
+                {msg.financialResources}{" "}
                 <b>
                   {liquidTotal
                     ? `${((values.liquidAssets / liquidTotal) * 100).toFixed(0)}%`
@@ -1148,7 +1171,7 @@ export default function RetirementDashboard({
               </span>
               <span>
                 <i style={{ background: COLORS[1] }} />
-                Imobilizado{" "}
+                {msg.illiquid}{" "}
                 <b>
                   {liquidTotal
                     ? `${((values.illiquidAssets / liquidTotal) * 100).toFixed(0)}%`
@@ -1159,7 +1182,7 @@ export default function RetirementDashboard({
             {isSettingsOpen && (
               <div className="ret-inline-fields">
                 <NumberInput
-                  label="Patrimônio financeiro"
+                  label={msg.financialAssets}
                   value={values.liquidAssets}
                   onChange={(v) => update("liquidAssets", v)}
                   min={0}
@@ -1168,7 +1191,7 @@ export default function RetirementDashboard({
                   suffix="R$"
                 />
                 <NumberInput
-                  label="Patrimônio imobilizado"
+                  label={msg.illiquidAssets}
                   value={values.illiquidAssets}
                   onChange={(v) => update("illiquidAssets", v)}
                   min={0}
@@ -1184,20 +1207,17 @@ export default function RetirementDashboard({
               aria-expanded={successionOpen}
               onClick={() => setSuccessionOpen((open) => !open)}
             >
-              Sucessão Patrimonial
+              {msg.estatePlanning}
             </button>
             {successionOpen && (
               <div className="ret-succession-panel">
                 <div>
-                  <span className="ret-eyebrow">ESTIMATIVA OPCIONAL</span>
-                  <h4>O que poderia ficar para seus herdeiros?</h4>
-                  <p>
-                    Simule um custo percentual sobre o patrimônio total. Não
-                    aplicamos imposto, regra ou alíquota de nenhuma jurisdição.
-                  </p>
+                  <span className="ret-eyebrow">{msg.optionalEstimate}</span>
+                  <h4>{msg.heirsQuestion}</h4>
+                  <p>{msg.heirsText}</p>
                 </div>
                 <NumberInput
-                  label="Custo estimado da sucessão"
+                  label={msg.estateCostLabel}
                   value={values.successionCostPct}
                   onChange={(value) => update("successionCostPct", value)}
                   min={0}
@@ -1207,15 +1227,15 @@ export default function RetirementDashboard({
                 />
                 <div className="ret-succession-metrics">
                   <div>
-                    <span>Patrimônio total</span>
+                    <span>{msg.totalAssets}</span>
                     <strong>{formatMoney(liquidTotal)}</strong>
                   </div>
                   <div>
-                    <span>Custo estimado</span>
+                    <span>{msg.estimatedCost}</span>
                     <strong>{formatMoney(successionCost)}</strong>
                   </div>
                   <div>
-                    <span>Patrimônio líquido estimado</span>
+                    <span>{msg.netEstate}</span>
                     <strong>{formatMoney(successionNetEstate)}</strong>
                   </div>
                 </div>
@@ -1223,22 +1243,19 @@ export default function RetirementDashboard({
             )}
           </RetSection>
 
-          <RetSection
-            title="Aposentadoria e expectativa de vida"
-            eyebrow="HORIZONTE DO PLANO"
-          >
+          <RetSection title={msg.ageTitle} eyebrow={msg.planHorizon}>
             <div className="ret-age-fields">
               <NumberInput
-                label="Idade atual"
+                label={msg.currentAge}
                 value={values.currentAge}
                 onChange={(v) => update("currentAge", v)}
                 min={MIN_AGE}
                 max={85}
                 step={1}
-                suffix="anos"
+                suffix={msg.yearsUnit}
               />
               <NumberInput
-                label="Idade de aposentadoria"
+                label={msg.retirementAge}
                 value={values.retirementAge}
                 onChange={(v) =>
                   update("retirementAge", Math.max(values.currentAge + 1, v))
@@ -1246,10 +1263,10 @@ export default function RetirementDashboard({
                 min={values.currentAge + 1}
                 max={100}
                 step={1}
-                suffix="anos"
+                suffix={msg.yearsUnit}
               />
               <NumberInput
-                label="Expectativa de vida"
+                label={msg.lifeExpectancy}
                 value={values.lifeExpectancy}
                 onChange={(v) =>
                   update(
@@ -1260,20 +1277,17 @@ export default function RetirementDashboard({
                 min={values.retirementAge + 1}
                 max={MAX_AGE}
                 step={1}
-                suffix="anos"
+                suffix={msg.yearsUnit}
               />
             </div>
-            <div
-              className="ret-age-track"
-              aria-label="Linha do tempo da aposentadoria"
-            >
+            <div className="ret-age-track" aria-label={msg.timeline}>
               <div className="ret-age-line" />
               <span
                 className="ret-age-marker ret-age-current"
                 style={{ left: "4%" }}
               >
                 <b>{values.currentAge}</b>
-                <small>hoje</small>
+                <small>{msg.today}</small>
               </span>
               <span
                 className="ret-age-marker ret-age-retire"
@@ -1282,32 +1296,32 @@ export default function RetirementDashboard({
                 }}
               >
                 <b>{values.retirementAge}</b>
-                <small>aposentadoria</small>
+                <small>{msg.retirementMarker}</small>
               </span>
               <span
                 className="ret-age-marker ret-age-end"
                 style={{ left: "96%" }}
               >
                 <b>{values.lifeExpectancy}</b>
-                <small>expectativa</small>
+                <small>{msg.expectancyMarker}</small>
               </span>
             </div>
           </RetSection>
 
-          <RetSection title="Taxa de juros e inflação" eyebrow="HIPÓTESES">
+          <RetSection title={msg.ratesTitle} eyebrow={msg.assumptions}>
             <div className="ret-rate-fields">
               <NumberInput
-                label="CDI anual hipotético"
+                label={msg.cdiLabel}
                 value={values.cdiAnnualPct}
                 onChange={(v) => update("cdiAnnualPct", v)}
                 min={-99}
                 max={1000}
                 step={0.1}
-                suffix="% a.a."
-                hint="Referência editável, não é cotação atual."
+                suffix={msg.perYearUnit}
+                hint={msg.cdiHint}
               />
               <NumberInput
-                label="Retorno sobre o CDI"
+                label={msg.cdiReturn}
                 value={values.cdiPct}
                 onChange={(v) => update("cdiPct", v)}
                 min={0}
@@ -1316,67 +1330,67 @@ export default function RetirementDashboard({
                 suffix="%"
               />
               <div className="ret-derived-metric">
-                <span>Taxa de juros anual</span>
+                <span>{msg.annualRate}</span>
                 <strong>{formatPercent(annualReturn)}</strong>
-                <small>CDI × retorno sobre CDI</small>
+                <small>{msg.annualRateHint}</small>
               </div>
               <NumberInput
-                label="Inflação anual"
+                label={msg.annualInflation}
                 value={values.inflationPct}
                 onChange={(v) => update("inflationPct", v)}
                 min={-99}
                 max={1000}
                 step={0.1}
-                suffix="% a.a."
+                suffix={msg.perYearUnit}
               />
               <div className="ret-derived-metric">
-                <span>Retorno real anual</span>
+                <span>{msg.realReturn}</span>
                 <strong>{formatPercent(model.realReturn)}</strong>
-                <small>Depois da inflação informada</small>
+                <small>{msg.realReturnHint}</small>
               </div>
               <SwitchRow
-                label="Usar retorno diferente após aposentadoria"
+                label={msg.useDifferentReturn}
                 checked={values.usePostRetirementReturn}
                 onChange={(v) => update("usePostRetirementReturn", v)}
               />
               {values.usePostRetirementReturn && (
                 <NumberInput
-                  label="Retorno após aposentadoria"
+                  label={msg.postRetirementReturn}
                   value={values.postRetirementReturnPct}
                   onChange={(v) => update("postRetirementReturnPct", v)}
                   min={-99}
                   max={1000}
                   step={0.1}
-                  suffix="% a.a."
+                  suffix={msg.perYearUnit}
                 />
               )}
             </div>
             <div className="ret-toggle-grid">
               <SwitchRow
-                label="Corrigir aportes pela inflação"
-                description="Mantém o poder de compra do aporte mês a mês."
+                label={msg.indexContributions}
+                description={msg.indexContributionsHint}
                 checked={values.indexContributions}
                 onChange={(v) => update("indexContributions", v)}
               />
               <SwitchRow
-                label="Corrigir retiradas pela inflação"
-                description="Mantém o poder de compra na aposentadoria."
+                label={msg.indexWithdrawals}
+                description={msg.indexWithdrawalsHint}
                 checked={values.indexWithdrawals}
                 onChange={(v) => update("indexWithdrawals", v)}
               />
               <SwitchRow
-                label="Mostrar valores em dinheiro de hoje"
-                description="Alterna a leitura nominal/real dos relatórios."
+                label={msg.showReal}
+                description={msg.showRealHint}
                 checked={values.realMode}
                 onChange={(v) => update("realMode", v)}
               />
             </div>
           </RetSection>
 
-          <RetSection title="Capacidade de poupança" eyebrow="FLUXO MENSAL">
+          <RetSection title={msg.savingsCapacity} eyebrow={msg.monthlyFlow}>
             <div className="ret-capacity-grid">
               <NumberInput
-                label="Renda mensal atual"
+                label={msg.monthlyIncome}
                 value={values.monthlyIncome}
                 onChange={(v) => update("monthlyIncome", v)}
                 min={0}
@@ -1385,7 +1399,7 @@ export default function RetirementDashboard({
                 suffix="R$"
               />
               <NumberInput
-                label="Despesa mensal atual"
+                label={msg.monthlyExpenses}
                 value={values.monthlyExpenses}
                 onChange={(v) => update("monthlyExpenses", v)}
                 min={0}
@@ -1396,12 +1410,12 @@ export default function RetirementDashboard({
               <div
                 className={`ret-capacity-result ${savingsCapacity < 0 ? "is-negative" : ""}`}
               >
-                <span>Capacidade de poupança</span>
+                <span>{msg.savingsCapacity}</span>
                 <strong>{formatMoney(savingsCapacity)}</strong>
                 <small>
                   {savingsCapacity < 0
-                    ? "Revise o orçamento antes de assumir novos aportes."
-                    : "Valor disponível antes de outras escolhas."}
+                    ? msg.negativeCapacity
+                    : msg.positiveCapacity}
                 </small>
               </div>
             </div>
@@ -1409,23 +1423,20 @@ export default function RetirementDashboard({
         </div>
 
         <div className="ret-side-column">
-          <RetSection
-            title="Planejamento da aposentadoria"
-            eyebrow="QUANTO VOCÊ PRECISA"
-          >
+          <RetSection title={msg.title} eyebrow={msg.howMuch}>
             <div className="ret-planning-inputs">
               <NumberInput
-                label="Renda mensal desejada na aposentadoria"
+                label={msg.desiredIncome}
                 value={values.desiredRetirementIncome}
                 onChange={(v) => update("desiredRetirementIncome", v)}
                 min={0}
                 max={MAX_MONEY}
                 step={100}
                 suffix="R$"
-                hint="Informe o poder de compra desejado em reais de hoje."
+                hint={msg.desiredIncomeHint}
               />
               <div className="ret-planning-balance">
-                <span>Reserva estimada na aposentadoria</span>
+                <span>{msg.estimatedReserve}</span>
                 <strong>
                   {formatMoney(
                     values.realMode
@@ -1433,13 +1444,13 @@ export default function RetirementDashboard({
                       : model.reserveAtRetirement,
                   )}
                 </strong>
-                <small>Com os aportes e retiradas configurados</small>
+                <small>{msg.estimatedReserveHint}</small>
               </div>
             </div>
             <div
               className="ret-strategy-tabs"
               role="tablist"
-              aria-label="Estratégia de aposentadoria"
+              aria-label={msg.strategyList}
             >
               <button
                 type="button"
@@ -1448,7 +1459,7 @@ export default function RetirementDashboard({
                 className={values.strategy === "consume" ? "is-active" : ""}
                 onClick={() => update("strategy", "consume")}
               >
-                Consumir a reserva
+                {msg.consumeTab}
               </button>
               <button
                 type="button"
@@ -1457,51 +1468,48 @@ export default function RetirementDashboard({
                 className={values.strategy === "preserve" ? "is-active" : ""}
                 onClick={() => update("strategy", "preserve")}
               >
-                Preservar a reserva
+                {msg.preserveTab}
               </button>
             </div>
             <div className="ret-strategy-card">
               <div className="ret-strategy-title">
                 <span>
                   {values.strategy === "consume"
-                    ? "Consumir a Reserva"
-                    : "Preservar a Reserva"}
+                    ? msg.consumeTitle
+                    : msg.preserveTitle}
                 </span>
                 <b>
                   {values.strategy === "consume"
-                    ? "Plano até a expectativa de vida"
-                    : "Renda com preservação do principal"}
+                    ? msg.consumeSubtitle
+                    : msg.preserveSubtitle}
                 </b>
               </div>
-              <p className="ret-help">
-                Todos os valores desta estratégia estão em reais de hoje. Aporte
-                mensal e aporte único são alternativas, não valores a somar.
-              </p>
+              <p className="ret-help">{msg.strategyNote}</p>
               <div className="ret-strategy-metrics">
                 <div>
                   <span>
                     {values.strategy === "consume"
-                      ? "Retirada mensal máxima"
-                      : "Renda mensal estimada"}
+                      ? msg.maxWithdrawal
+                      : msg.estimatedIncome}
                   </span>
                   <strong>
                     {formatMaybeMoney(selectedStrategy.maxMonthlyWithdrawal)}
                   </strong>
                 </div>
                 <div>
-                  <span>Aporte mensal adicional</span>
+                  <span>{msg.extraMonthly}</span>
                   <strong>
                     {formatMaybeMoney(selectedStrategy.additionalMonthly)}
                   </strong>
                 </div>
                 <div>
-                  <span>Aporte único na aposentadoria</span>
+                  <span>{msg.lumpSum}</span>
                   <strong>
                     {formatMaybeMoney(selectedStrategy.additionalLumpSum)}
                   </strong>
                 </div>
                 <div>
-                  <span>Reserva necessária na aposentadoria</span>
+                  <span>{msg.requiredReserve}</span>
                   <strong>
                     {formatMaybeMoney(selectedStrategy.targetReal)}
                   </strong>
@@ -1509,17 +1517,17 @@ export default function RetirementDashboard({
               </div>
               <p>
                 {values.strategy === "consume"
-                  ? "A reserva é usada gradualmente para financiar a renda desejada até a expectativa de vida."
-                  : "A retirada considera uma renda menor para manter o principal como patrimônio ou herança."}
+                  ? msg.consumeText
+                  : msg.preserveText}
               </p>
               {values.strategy === "preserve" && model.preserveReason && (
                 <div className="ret-strategy-unavailable" role="status">
-                  Observação da estratégia: {model.preserveReason}.
+                  {msg.strategyRemark(msg.reasons[model.preserveReason])}
                 </div>
               )}
               {values.strategy === "preserve" && (
                 <label className="ret-preserve-mode">
-                  <span>Horizonte da preservação</span>
+                  <span>{msg.preserveHorizon}</span>
                   <select
                     value={values.preserveMode}
                     onChange={(event) =>
@@ -1531,21 +1539,19 @@ export default function RetirementDashboard({
                       )
                     }
                   >
-                    <option value="perpetuity">
-                      Indefinidamente (perpetuidade)
-                    </option>
-                    <option value="lifespan">Até a expectativa de vida</option>
+                    <option value="perpetuity">{msg.perpetuity}</option>
+                    <option value="lifespan">{msg.lifespan}</option>
                   </select>
                 </label>
               )}
             </div>
           </RetSection>
 
-          <RetSection title="Gráficos e relatórios" eyebrow="LEIA O PLANO">
+          <RetSection title={msg.reportsTitle} eyebrow={msg.readPlan}>
             <div
               className="ret-report-buttons"
               role="tablist"
-              aria-label="Relatórios da aposentadoria"
+              aria-label={msg.reportList}
             >
               <button
                 type="button"
@@ -1554,7 +1560,7 @@ export default function RetirementDashboard({
                 className={report === "diagnosis" ? "is-active" : ""}
                 onClick={() => setReport("diagnosis")}
               >
-                Gráfico Diagnóstico Aposentadoria
+                {msg.diagnosisTab}
               </button>
               <button
                 type="button"
@@ -1563,7 +1569,7 @@ export default function RetirementDashboard({
                 className={report === "evolution" ? "is-active" : ""}
                 onClick={() => setReport("evolution")}
               >
-                Evolução da Reserva
+                {msg.evolutionTab}
               </button>
               <button
                 type="button"
@@ -1572,32 +1578,36 @@ export default function RetirementDashboard({
                 className={report === "comparison" ? "is-active" : ""}
                 onClick={() => setReport("comparison")}
               >
-                Comparação de Cenários
+                {msg.comparisonTab}
               </button>
             </div>
             <div className="ret-report-controls">
               <NumberInput
-                label="Intervalo do relatório"
+                label={msg.reportInterval}
                 value={values.reportIntervalYears}
                 onChange={(v) => update("reportIntervalYears", v)}
                 min={1}
                 max={20}
                 step={1}
-                suffix="ano(s)"
+                suffix={msg.yearsUnitOptional}
               />
               <button
                 type="button"
                 className="ret-button ret-button-small"
                 onClick={exportReport}
               >
-                Exportar CSV
+                {msg.exportCsv}
               </button>
             </div>
             {report !== "comparison" ? (
               <div
                 className="ret-report-chart"
                 role="img"
-                aria-label={`Gráfico de ${report === "diagnosis" ? "diagnóstico" : "evolução"}, em ${unitLabel}`}
+                aria-label={
+                  report === "diagnosis"
+                    ? msg.diagnosisChart(unitLabel)
+                    : msg.evolutionChart(unitLabel)
+                }
               >
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
@@ -1628,9 +1638,7 @@ export default function RetirementDashboard({
                     <XAxis
                       dataKey="label"
                       minTickGap={24}
-                      tickFormatter={(value: string) =>
-                        value.replace(" anos", "")
-                      }
+
                       tick={{ fontSize: 11 }}
                     />
                     <YAxis
@@ -1640,14 +1648,14 @@ export default function RetirementDashboard({
                     />
                     <Tooltip
                       formatter={(value: number) => formatMoney(value)}
-                      labelFormatter={(label) => `Idade ${label}`}
+                      labelFormatter={(label) => msg.ageTooltip(String(label))}
                     />
                     <Legend />
                     <Area
                       type="monotone"
                       dataKey="saldo"
                       name={
-                        values.realMode ? "Saldo (real)" : "Saldo (nominal)"
+                        values.realMode ? msg.balanceReal : msg.balanceNominal
                       }
                       stroke="#3d83c6"
                       fill="url(#ret-balance-fill)"
@@ -1666,7 +1674,7 @@ export default function RetirementDashboard({
                           }
                           stroke="#cf8f35"
                           strokeDasharray="5 5"
-                          label="Reserva alvo"
+                          label={msg.targetReserve}
                         />
                       )}
                     {report === "evolution" && (
@@ -1674,7 +1682,7 @@ export default function RetirementDashboard({
                         <Area
                           type="monotone"
                           dataKey="aportes"
-                          name="Aportes acumulados"
+                          name={msg.totalContributions}
                           stroke="#5c9d72"
                           fill="none"
                           strokeWidth={1.5}
@@ -1682,7 +1690,7 @@ export default function RetirementDashboard({
                         <Area
                           type="monotone"
                           dataKey="retiradas"
-                          name="Retiradas acumuladas"
+                          name={msg.totalWithdrawals}
                           stroke="#d27a65"
                           fill="none"
                           strokeWidth={1.5}
@@ -1703,10 +1711,10 @@ export default function RetirementDashboard({
             )}
             <div className="ret-report-summary">
               <span>
-                Unidade: <strong>{unitLabel}</strong>
+                {msg.unit} <strong>{unitLabel}</strong>
               </span>
               <span>
-                Reserva alvo:{" "}
+                {msg.targetReserveColon}{" "}
                 <strong>
                   {formatMaybeMoney(
                     values.realMode
@@ -1716,7 +1724,7 @@ export default function RetirementDashboard({
                 </strong>
               </span>
               <span>
-                Fim da projeção:{" "}
+                {msg.projectionEnd}{" "}
                 <strong>
                   {formatMoney(
                     values.realMode
@@ -1730,22 +1738,22 @@ export default function RetirementDashboard({
               className="ret-table-wrap"
               tabIndex={0}
               role="region"
-              aria-label="Tabela acessível do relatório"
+              aria-label={msg.reportTable}
             >
               <table className="ret-table">
-                <caption>Resumo do relatório em {unitLabel}</caption>
+                <caption>{msg.reportCaption(unitLabel)}</caption>
                 <thead>
                   <tr>
-                    <th scope="col">Idade</th>
-                    <th scope="col">Saldo</th>
-                    <th scope="col">Aportes acum.</th>
-                    <th scope="col">Retiradas acum.</th>
+                    <th scope="col">{msg.age}</th>
+                    <th scope="col">{msg.balance}</th>
+                    <th scope="col">{msg.contributionsShort}</th>
+                    <th scope="col">{msg.withdrawalsShort}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {reportPoints.map((point) => (
                     <tr key={point.month}>
-                      <th scope="row">{point.label}</th>
+                      <th scope="row">{msg.ageYears(point.label)}</th>
                       <td>
                         {formatMoney(
                           values.realMode ? point.realBalance : point.balance,
@@ -1761,52 +1769,46 @@ export default function RetirementDashboard({
           </RetSection>
 
           <RetSection
-            title="Aportes e retiradas mensais"
-            eyebrow="FLUXOS POR IDADE"
+            title={msg.cashflowsTitle}
+            eyebrow={msg.cashflowsEyebrow}
             action={
               <button
                 type="button"
                 className="ret-link-button"
                 onClick={addCashflow}
               >
-                + Adicionar período
+                {msg.addPeriod}
               </button>
             }
           >
-            <p className="ret-help">
-              Defina quando cada aporte ou retirada acontece. Os campos podem se
-              sobrepor para testar mudanças de fase.
-            </p>
+            <p className="ret-help">{msg.cashflowsText}</p>
             {values.cashflows.length === 0 && (
-              <div className="ret-empty">
-                Nenhum período configurado. Adicione um período para simular
-                aportes ou retiradas.
-              </div>
+              <div className="ret-empty">{msg.noCashflows}</div>
             )}
             <div className="ret-cashflow-list">
               {values.cashflows.map((flow, index) => (
                 <div className="ret-cashflow-row" key={flow.id}>
                   <div className="ret-cashflow-title">
-                    <span>Período {index + 1}</span>
+                    <span>{msg.period(index + 1)}</span>
                     <button
                       type="button"
-                      aria-label={`Remover período ${index + 1}`}
+                      aria-label={msg.removePeriod(index + 1)}
                       onClick={() => removeCashflow(flow.id)}
                     >
                       ×
                     </button>
                   </div>
                   <NumberInput
-                    label="Idade inicial"
+                    label={msg.startAge}
                     value={flow.startAge}
                     onChange={(v) => updateCashflow(flow.id, "startAge", v)}
                     min={values.currentAge}
                     max={MAX_AGE - 1}
                     step={1}
-                    suffix="anos"
+                    suffix={msg.yearsUnit}
                   />
                   <NumberInput
-                    label="Idade final"
+                    label={msg.endAge}
                     value={flow.endAge}
                     onChange={(v) =>
                       updateCashflow(
@@ -1818,10 +1820,10 @@ export default function RetirementDashboard({
                     min={values.currentAge + 1}
                     max={MAX_AGE}
                     step={1}
-                    suffix="anos"
+                    suffix={msg.yearsUnit}
                   />
                   <NumberInput
-                    label="Aporte mensal"
+                    label={msg.monthlyContribution}
                     value={flow.monthlyContribution}
                     onChange={(v) =>
                       updateCashflow(flow.id, "monthlyContribution", v)
@@ -1830,14 +1832,10 @@ export default function RetirementDashboard({
                     max={MAX_MONEY}
                     step={100}
                     suffix="R$"
-                    hint={
-                      index === 0
-                        ? "Aporte mensal até a aposentadoria."
-                        : undefined
-                    }
+                    hint={index === 0 ? msg.firstContributionHint : undefined}
                   />
                   <NumberInput
-                    label="Retirada mensal"
+                    label={msg.monthlyWithdrawal}
                     value={flow.monthlyWithdrawal}
                     onChange={(v) =>
                       updateCashflow(flow.id, "monthlyWithdrawal", v)
@@ -1870,6 +1868,7 @@ function ComparisonReport({
   currentValues: RetirementValues;
   intervalYears: number;
 }) {
+  const { msg, formatMoney, axisMoney } = useRetirementText();
   const currentModel = buildRetirementModel(currentValues);
   const selected = scenarios.filter((scenario) =>
     compareIds.includes(scenario.id),
@@ -1900,7 +1899,7 @@ function ComparisonReport({
   const comparisonData = months.map((month) => {
     const row: Record<string, string | number | undefined> = {
       month,
-      label: `+${Number((month / 12).toFixed(1))} anos`,
+      years: Number((month / 12).toFixed(1)),
       atual: currentByMonth.get(month)?.realBalance,
     };
     for (const { scenario, points } of scenarioMaps)
@@ -1909,18 +1908,13 @@ function ComparisonReport({
   });
   return (
     <div className="ret-comparison">
-      <p className="ret-help">
-        Comparação sempre em reais de hoje, por tempo a partir de agora. Cada
-        cenário mantém sua própria idade de aposentadoria e horizonte.
-      </p>
+      <p className="ret-help">{msg.comparisonText}</p>
       <div className="ret-comparison-picks">
         <label className="ret-check-option">
           <input type="checkbox" checked readOnly />
-          <span>Simulação atual</span>
+          <span>{msg.currentSimulation}</span>
         </label>
-        {scenarios.length === 0 && (
-          <small>Salve pelo menos um cenário para comparar.</small>
-        )}
+        {scenarios.length === 0 && <small>{msg.saveToCompare}</small>}
         {scenarios.map((scenario) => (
           <label className="ret-check-option" key={scenario.id}>
             <input
@@ -1942,18 +1936,26 @@ function ComparisonReport({
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={comparisonData}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e5e9ec" />
-            <XAxis dataKey="label" minTickGap={24} tick={{ fontSize: 11 }} />
+            <XAxis
+              dataKey="years"
+              tickFormatter={msg.yearsFromNow}
+              minTickGap={24}
+              tick={{ fontSize: 11 }}
+            />
             <YAxis
               tickFormatter={axisMoney}
               width={58}
               tick={{ fontSize: 10 }}
             />
-            <Tooltip formatter={(value: number) => formatMoney(value)} />
+            <Tooltip
+              formatter={(value: number) => formatMoney(value)}
+              labelFormatter={(years) => msg.yearsFromNow(Number(years))}
+            />
             <Legend />
             <Area
               type="monotone"
               dataKey="atual"
-              name="Simulação atual (reais de hoje)"
+              name={msg.currentSimulationReal}
               stroke="#3d83c6"
               fill="none"
               strokeWidth={2}
@@ -1964,7 +1966,7 @@ function ComparisonReport({
                 key={scenario.id}
                 type="monotone"
                 dataKey={scenario.id}
-                name={`${scenario.name} (reais de hoje)`}
+                name={msg.todaysReais(scenario.name)}
                 stroke={COLORS[(index + 1) % COLORS.length]}
                 fill="none"
                 strokeWidth={1.8}
@@ -1976,18 +1978,18 @@ function ComparisonReport({
       </div>
       <div className="ret-comparison-table-wrap">
         <table className="ret-table">
-          <caption>Comparação de cenários salvos</caption>
+          <caption>{msg.comparisonCaption}</caption>
           <thead>
             <tr>
-              <th scope="col">Cenário</th>
-              <th scope="col">Idade de aposentadoria</th>
-              <th scope="col">Reserva na aposentadoria</th>
-              <th scope="col">Saldo final</th>
+              <th scope="col">{msg.scenario}</th>
+              <th scope="col">{msg.retirementAge}</th>
+              <th scope="col">{msg.reserveAtRetirement}</th>
+              <th scope="col">{msg.finalBalance}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <th scope="row">Simulação atual</th>
+              <th scope="row">{msg.currentSimulation}</th>
               <td>{currentValues.retirementAge}</td>
               <td>{formatMoney(currentModel.reserveAtRetirementReal)}</td>
               <td>{formatMoney(currentModel.finalBalanceReal)}</td>

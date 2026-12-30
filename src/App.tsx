@@ -7,71 +7,45 @@ import {
   useRef,
   useState,
 } from "react";
+import { parseInflacaoTabela } from "./lib/calculos";
 import {
-  fmtBRL,
-  fmtPct,
-  mesesParaAnosMeses,
-  parseInflacaoTabela,
-} from "./lib/calculos";
+  convertRateList,
+  formatNumber,
+  formatRateList,
+  parseNumber,
+  type Locale,
+} from "./i18n/format";
+import { type Messages, useI18n } from "./i18n";
+import { LanguageButton } from "./i18n/LanguageButton";
 import {
   DEFAULT_CONFIG,
   Goal,
   PlannerConfig,
-  parseBrazilianNumber,
   projectPlan,
   sanitizeConfig,
 } from "./lib/planner";
 
 const STORAGE_KEY = "simulador_plano_v3";
 import type { DashboardSession } from "./AdvancedDashboard";
-const money = (value: number) => fmtBRL(value);
+
 const ProjectionChart = lazy(() => import("./ProjectionChart"));
 const AdvancedDashboard = lazy(() => import("./AdvancedDashboard"));
 const RetirementDashboard = lazy(() => import("./RetirementDashboard"));
-const duration = (months: number) =>
-  months === 0
-    ? "agora"
-    : mesesParaAnosMeses(months).replace(/ e 0 meses$/, "");
-const goals: { id: Goal; title: string; description: string; icon: string }[] =
-  [
-    {
-      id: "grow",
-      title: "Quanto posso juntar?",
-      description:
-        "Veja o que seus depósitos podem se tornar ao longo do tempo.",
-      icon: "↗",
-    },
-    {
-      id: "monthly",
-      title: "Quanto preciso guardar por mês?",
-      description:
-        "Parta de uma meta e descubra um valor mensal para chegar lá.",
-      icon: "◎",
-    },
-    {
-      id: "time",
-      title: "Quando consigo chegar à minha meta?",
-      description: "Descubra o prazo a partir do que você consegue guardar.",
-      icon: "◷",
-    },
-  ];
-const policyNames = {
-  constante: "Mesmo valor todo mês",
-  mensal_pct: "Aumento mensal",
-  anual_pct: "Aumento anual",
-  anual_inflacao: "Aumento anual pela inflação",
-  anual_real: "Inflação + aumento extra anual",
-};
+type NoticeKey = keyof Messages["app"]["notices"];
+const goals: { id: Goal; icon: string }[] = [
+  { id: "grow", icon: "↗" },
+  { id: "monthly", icon: "◎" },
+  { id: "time", icon: "◷" },
+];
 
-function readSaved(): { config: PlannerConfig; notice: string } {
+function readSaved(): { config: PlannerConfig; notice: NoticeKey | null } {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const config = sanitizeConfig(JSON.parse(saved));
       return {
         config: config.compare ? { ...config, rate: 0.06 } : config,
-        notice:
-          "Seu plano salvo neste dispositivo foi recuperado. Você pode revisar os valores.",
+        notice: "recovered",
       };
     }
     const legacy = localStorage.getItem("simulador_meta_config_v2");
@@ -80,7 +54,7 @@ function readSaved(): { config: PlannerConfig; notice: string } {
       if (!old || typeof old !== "object")
         return {
           config: DEFAULT_CONFIG,
-          notice: "O plano antigo não pôde ser recuperado.",
+          notice: "legacyFailed",
         };
       return {
         config: sanitizeConfig({
@@ -106,20 +80,19 @@ function readSaved(): { config: PlannerConfig; notice: string } {
             ? parseInflacaoTabela(old.inflacaoTabelaStr)
             : undefined,
         }),
-        notice:
-          "Recuperamos seus valores antigos. Revise as hipóteses: a visão em dinheiro de hoje agora considera também a inflação sobre cada depósito.",
+        notice: "legacyRecovered",
       };
     }
   } catch {
     return {
       config: DEFAULT_CONFIG,
-      notice:
-        "Não foi possível ler o plano salvo. Você pode simular normalmente.",
+      notice: "readFailed",
     };
   }
-  return { config: DEFAULT_CONFIG, notice: "" };
+  return { config: DEFAULT_CONFIG, notice: null };
 }
 
+type FieldError = "number" | "range" | "integer";
 type FieldProps = {
   label: string;
   value: number;
@@ -143,42 +116,69 @@ function Field({
   integer = false,
 }: FieldProps) {
   const id = useId();
-  const format = (n: number) =>
-    new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 }).format(n);
+  const { locale, messages } = useI18n();
+  const msg = messages.app;
+  const format = (n: number, target: Locale = locale) =>
+    formatNumber(n, target);
   const [draft, setDraft] = useState(format(value));
-  const [error, setError] = useState("");
+  const [error, setError] = useState<FieldError | null>(null);
   const lastValue = useRef(value);
   useEffect(() => {
     if (lastValue.current !== value) {
       lastValue.current = value;
       setDraft(format(value));
-      setError("");
+      setError(null);
       onError(id, false);
     }
   }, [value]);
   useEffect(() => () => onError(id, false), []);
-  const change = (text: string) => {
-    setDraft(text);
-    const n = unit.startsWith("%")
-      ? parseBrazilianNumber(text.trim().replace(/%$/, ""))
+  const parse = (text: string, target: Locale = locale) =>
+    unit.startsWith("%")
+      ? parseNumber(text.trim().replace(/%$/, ""), target)
       : text.includes("%")
         ? null
-        : parseBrazilianNumber(text);
-    const message =
+        : parseNumber(text, target);
+  const change = (text: string) => {
+    setDraft(text);
+    const n = parse(text);
+    const problem: FieldError | null =
       n === null
-        ? "Digite um número, como 1.000,50."
+        ? "number"
         : n < min || n > max
-          ? `Use um valor entre ${format(min)} e ${format(max)}.`
+          ? "range"
           : integer && !Number.isInteger(n)
-            ? "Use um número inteiro de anos."
-            : "";
-    setError(message);
-    onError(id, !!message);
-    if (!message && n !== null) {
+            ? "integer"
+            : null;
+    setError(problem);
+    onError(id, !!problem);
+    if (!problem && n !== null) {
       lastValue.current = n;
       onChange(n);
     }
   };
+  // Separators swap between languages ("1.000" is a thousand in Portuguese and
+  // one in English), so the text on screen is rewritten when the locale changes.
+  const lastLocale = useRef(locale);
+  useEffect(() => {
+    const previous = lastLocale.current;
+    if (previous === locale) return;
+    lastLocale.current = locale;
+    if (!error) {
+      setDraft(format(value));
+      return;
+    }
+    const typed = parse(draft, previous);
+    if (typed === null) change(draft);
+    else setDraft(format(typed));
+  }, [locale]);
+  const errorText =
+    error === "number"
+      ? msg.errorNumber
+      : error === "range"
+        ? msg.errorRange(format(min), format(max))
+        : error === "integer"
+          ? msg.errorInteger
+          : "";
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -199,13 +199,15 @@ function Field({
         {unit !== "R$" && <span>{unit}</span>}
       </div>
       <small id={`${id}-help`} className={error ? "error" : ""}>
-        {error || hint}
+        {errorText || hint}
       </small>
     </div>
   );
 }
 
 export default function App() {
+  const { locale, messages, money, percent, duration } = useI18n();
+  const msg = messages.app;
   const [loaded] = useState(readSaved);
   const [config, setConfig] = useState<PlannerConfig>(loaded.config);
   const [step, setStep] = useState(0);
@@ -215,15 +217,22 @@ export default function App() {
     "dashboard" | "summary" | "retirement"
   >("dashboard");
   const [initialReset, setInitialReset] = useState(0);
-  const [notice, setNotice] = useState(loaded.notice);
+  const [notice, setNotice] = useState<NoticeKey | null>(loaded.notice);
   const [submitted, setSubmitted] = useState<PlannerConfig | null>(null);
   const [experiment, setExperiment] = useState<
     "more" | "longer" | "lower" | null
   >(null);
   const [tableText, setTableText] = useState(
-    config.inflationTable?.map((n) => `${n * 100}%`).join("; ") ?? "",
+    formatRateList(config.inflationTable, locale),
   );
   const [useTable, setUseTable] = useState(!!config.inflationTable?.length);
+  const tableLocale = useRef(locale);
+  useEffect(() => {
+    const previous = tableLocale.current;
+    if (previous === locale) return;
+    tableLocale.current = locale;
+    setTableText((text) => convertRateList(text, previous, locale));
+  }, [locale]);
   const errors = useRef(new Set<string>());
   const heading = useRef<HTMLHeadingElement>(null);
   const previousStep = useRef(step);
@@ -244,7 +253,7 @@ export default function App() {
   const tableValues = tableText
     .split(/[;\n]+/)
     .filter((s) => s.trim())
-    .map((s) => parseBrazilianNumber(s.trim().replace(/%$/, "")));
+    .map((s) => parseNumber(s.trim().replace(/%$/, ""), locale));
   const tableError =
     useTable &&
     (!tableValues.length ||
@@ -319,43 +328,37 @@ export default function App() {
   const save = () => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(submitted ?? config));
-      setNotice(
-        "Plano salvo neste dispositivo. Ele estará aqui na sua próxima visita neste navegador.",
-      );
+      setNotice("saved");
     } catch {
-      setNotice(
-        "O navegador não permitiu salvar. Seu plano continua disponível nesta página.",
-      );
+      setNotice("saveFailed");
     }
   };
   const clear = () => {
     try {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem("simulador_meta_config_v2");
-      setNotice(
-        "Plano salvo removido deste dispositivo. A simulação aberta foi mantida.",
-      );
+      setNotice("removed");
     } catch {
-      setNotice("Não foi possível remover o plano salvo neste navegador.");
+      setNotice("removeFailed");
     }
   };
   const basis = (active ?? config).inflationAdjusted
-    ? "em dinheiro de hoje"
-    : "em valores futuros";
-  const currentGoal = goals.find((g) => g.id === config.goal)!;
+    ? msg.basisReal
+    : msg.basisNominal;
+
   const headline =
     result && active
       ? result.overflow || result.monthly === null
-        ? "Não foi possível calcular este cenário."
+        ? msg.headlineUnavailable
         : active.goal === "grow"
-          ? `Você poderia juntar ${money(result.end.saldo)}.`
+          ? msg.headlineGrow(money(result.end.saldo))
           : active.goal === "monthly"
-            ? `Comece guardando ${money(result.monthly)} por mês.`
+            ? msg.headlineMonthly(money(result.monthly))
             : result.monthTarget === 0
-              ? "Você já tem o valor da sua meta."
+              ? msg.headlineReached
               : result.monthTarget === null
-                ? `A meta não seria alcançada em ${active.years} anos.`
-                : `Você chegaria à meta em ${duration(result.monthTarget)}.`
+                ? msg.headlineNotReached(active.years)
+                : msg.headlineTime(duration(result.monthTarget))
       : "";
   const validResult = !!result && !result.overflow && result.monthly !== null;
 
@@ -364,50 +367,47 @@ export default function App() {
       className={`app-shell ${step === 3 && resultView !== "summary" ? "dashboard-page" : ""}`}
     >
       <a href="#main" className="skip-link">
-        Ir para o planejamento
+        {msg.skipLink}
       </a>
       <header className="site-header">
-        <a
-          className="brand"
-          href="#main"
-          aria-label="Seu próximo passo — planejador"
-        >
+        <a className="brand" href="#main" aria-label={msg.brandLabel}>
           <span className="brand-mark" aria-hidden="true">
             ↗
           </span>
           <span>
-            seu próximo <strong>passo</strong>
-            <small>PLANEJADOR FINANCEIRO</small>
+            {msg.brandLead} <strong>{msg.brandStrong}</strong>
+            <small>{msg.brandTagline}</small>
           </span>
         </a>
-        <span className="header-note">
-          <span className="status-dot" />
-          Sem cadastro. No seu ritmo.
-        </span>
+        <div className="header-tools">
+          <span className="header-note">
+            <span className="status-dot" />
+            {msg.headerNote}
+          </span>
+          <LanguageButton />
+        </div>
       </header>
       <main id="main">
         <div className="intro">
-          <span className="eyebrow">UM PLANO COMEÇA COM UMA PERGUNTA</span>
+          <span className="eyebrow">{msg.introEyebrow}</span>
           <h1>
-            Seu futuro começa
+            {msg.introTitleStart}
             <br />
-            com o que cabe <em>hoje.</em>
+            {msg.introTitleMiddle} <em>{msg.introTitleEnd}</em>
           </h1>
           <p>
-            Descubra como guardar dinheiro pode aproximar você dos seus
-            objetivos.
-            <br className="desktop-only" /> Uma pergunta de cada vez, sem
-            precisar entender de investimentos.
+            {msg.introTextStart}
+            <br className="desktop-only" /> {msg.introTextEnd}
           </p>
         </div>
         {step === 3 && (
-          <nav className="result-view-nav" aria-label="Visualização do plano">
+          <nav className="result-view-nav" aria-label={msg.viewNav}>
             <button
               className={resultView === "dashboard" ? "primary" : "secondary"}
               aria-pressed={resultView === "dashboard"}
               onClick={() => setResultView("dashboard")}
             >
-              Dashboard completo
+              {msg.fullDashboard}
             </button>
             <button
               className={resultView === "retirement" ? "primary" : "secondary"}
@@ -417,28 +417,28 @@ export default function App() {
                 setResultView("retirement");
               }}
             >
-              Aposentadoria
+              {msg.retirement}
             </button>
             <button
               className={resultView === "summary" ? "primary" : "secondary"}
               aria-pressed={resultView === "summary"}
               onClick={() => setResultView("summary")}
             >
-              Resumo guiado
+              {msg.guidedSummary}
             </button>
             <button className="text-button" onClick={() => setStep(1)}>
-              Voltar às perguntas
+              {msg.backToQuestions}
             </button>
           </nav>
         )}
         <div className="workspace">
           <aside className="journey">
-            <span className="eyebrow">SEU CAMINHO</span>
+            <span className="eyebrow">{msg.journeyEyebrow}</span>
             <ol>
               {[
-                "Escolha sua pergunta",
-                "Conte seu ponto de partida",
-                "Entenda as hipóteses",
+                msg.journeyQuestion,
+                msg.journeyStart,
+                msg.journeyAssumptions,
               ].map((label, index) => (
                 <li
                   key={label}
@@ -453,9 +453,9 @@ export default function App() {
                     <small>
                       {
                         [
-                          "O que você quer descobrir?",
-                          "Os valores que fazem sentido para você",
-                          "Como vamos fazer a estimativa",
+                          msg.discover,
+                          msg.journeyStartHint,
+                          msg.journeyAssumptionsHint,
                         ][index]
                       }
                     </small>
@@ -467,25 +467,19 @@ export default function App() {
               <span className="sprout" aria-hidden="true">
                 ✳
               </span>
-              <h3>Pequenos passos contam.</h3>
-              <p>
-                Você pode começar do zero e testar diferentes possibilidades. O
-                plano é seu.
-              </p>
+              <h3>{msg.smallStepsTitle}</h3>
+              <p>{msg.smallStepsText}</p>
             </div>
-            <p className="privacy-note">
-              Seus valores são calculados neste navegador. Salvar o plano é
-              opcional.
-            </p>
+            <p className="privacy-note">{msg.privacyNote}</p>
           </aside>
           <div className="main-column">
             {notice && (
               <div className="notice" role="status">
-                {notice}
+                {msg.notices[notice]}
                 <button
                   type="button"
-                  aria-label="Fechar aviso"
-                  onClick={() => setNotice("")}
+                  aria-label={msg.closeNotice}
+                  onClick={() => setNotice(null)}
                 >
                   ×
                 </button>
@@ -494,7 +488,7 @@ export default function App() {
             {step < 3 ? (
               <section className="panel wizard-panel">
                 <div className="panel-top">
-                  <span className="eyebrow">PASSO {step + 1} DE 3</span>
+                  <span className="eyebrow">{msg.stepOf(step + 1)}</span>
                   <span className="step-dots" aria-hidden="true">
                     {[0, 1, 2].map((n) => (
                       <i key={n} className={step >= n ? "on" : ""} />
@@ -502,20 +496,14 @@ export default function App() {
                   </span>
                 </div>
                 <h2 ref={heading} tabIndex={-1}>
-                  {
-                    [
-                      "O que você quer descobrir?",
-                      "Vamos dar forma ao seu plano.",
-                      "Uma estimativa, com tudo às claras.",
-                    ][step]
-                  }
+                  {[msg.discover, msg.shapePlan, msg.clearEstimate][step]}
                 </h2>
                 <p className="section-intro">
                   {
                     [
-                      "Escolha a pergunta que mais combina com o seu momento.",
-                      currentGoal.title,
-                      "O rendimento pode mudar. Vamos usar hipóteses para explorar possibilidades, sem prometer um resultado.",
+                      msg.chooseQuestion,
+                      msg.goals[config.goal].title,
+                      msg.assumptionsIntro,
                     ][step]
                   }
                 </p>
@@ -545,18 +533,15 @@ export default function App() {
                           {g.icon}
                         </span>
                         <span>
-                          <strong>{g.title}</strong>
-                          <small>{g.description}</small>
+                          <strong>{msg.goals[g.id].title}</strong>
+                          <small>{msg.goals[g.id].description}</small>
                         </span>
                         <span className="arrow" aria-hidden="true">
                           →
                         </span>
                       </button>
                     ))}
-                    <p className="quiet-note">
-                      Pode explorar à vontade. Você poderá mudar de pergunta
-                      depois.
-                    </p>
+                    <p className="quiet-note">{msg.exploreFreely}</p>
                   </div>
                 ) : (
                   <form
@@ -569,8 +554,8 @@ export default function App() {
                     {step === 1 && (
                       <div className="fields-grid">
                         <div>
-                          {field("initial", "Quanto você já tem guardado?", {
-                            hint: "Use apenas o valor que pretende dedicar a este plano.",
+                          {field("initial", msg.initialLabel, {
+                            hint: msg.initialHint,
                           })}
                           <button
                             type="button"
@@ -580,47 +565,42 @@ export default function App() {
                               setInitialReset((n) => n + 1);
                             }}
                           >
-                            Ainda não tenho dinheiro guardado
+                            {msg.noSavings}
                           </button>
                         </div>
                         {config.goal !== "monthly" &&
-                          field("monthly", "Quanto consegue guardar por mês?", {
-                            hint: "Pode ser pouco. Escolha um valor que caiba no seu mês.",
+                          field("monthly", msg.monthlyLabel, {
+                            hint: msg.monthlyHint,
                           })}
                         {config.goal !== "grow" &&
-                          field("target", "Quanto você quer juntar?", {
+                          field("target", msg.targetLabel, {
                             min: 0.01,
-                            hint: "Pense no valor do objetivo que quer alcançar.",
+                            hint: msg.targetHint,
                           })}
                         {config.goal !== "time" &&
                           field(
                             "years",
                             config.goal === "monthly"
-                              ? "Em quantos anos quer chegar lá?"
-                              : "Por quantos anos pretende guardar?",
+                              ? msg.yearsToGoal
+                              : msg.yearsSaving,
                             {
-                              unit: "anos",
+                              unit: msg.yearsUnit,
                               min: 1,
                               max: 80,
                               integer: true,
-                              hint: "Você poderá testar outro prazo depois.",
+                              hint: msg.yearsHint,
                             },
                           )}
                         <div className="helper-box full-width">
                           <span aria-hidden="true">↳</span>
-                          <p>
-                            Não precisa acertar de primeira. Use uma estimativa
-                            e ajuste o plano depois.
-                          </p>
+                          <p>{msg.estimateHelp}</p>
                         </div>
                       </div>
                     )}
                     {step === 2 && (
                       <div className="assumptions">
                         <fieldset className="choice-group">
-                          <legend>
-                            Você sabe qual rendimento quer simular?
-                          </legend>
+                          <legend>{msg.rateQuestion}</legend>
                           <label
                             className={`radio-card ${config.compare ? "selected" : ""}`}
                           >
@@ -637,11 +617,8 @@ export default function App() {
                               }
                             />
                             <span>
-                              <strong>Não sei — comparar cenários</strong>
-                              <small>
-                                Hipóteses ilustrativas de 4%, 6% e 8% ao ano. O
-                                resumo usa 6%.
-                              </small>
+                              <strong>{msg.compareScenarios}</strong>
+                              <small>{msg.compareHint}</small>
                             </span>
                           </label>
                           <label
@@ -654,34 +631,27 @@ export default function App() {
                               onChange={() => update("compare", false)}
                             />
                             <span>
-                              <strong>Quero informar uma taxa</strong>
-                              <small>
-                                Para experimentar uma hipótese que você já tem
-                                em mente.
-                              </small>
+                              <strong>{msg.customRate}</strong>
+                              <small>{msg.customRateHint}</small>
                             </span>
                           </label>
                         </fieldset>
                         {!config.compare && (
                           <Field
-                            label="Rendimento estimado por ano"
+                            label={msg.rateLabel}
                             value={config.rate * 100}
                             onChange={(v) => update("rate", v / 100)}
-                            unit="% ao ano"
+                            unit={msg.perYearUnit}
                             min={-99}
                             max={1000}
                             onError={onError}
-                            hint="Digite 6 para simular 6% ao ano. A taxa não é garantia de ganho."
+                            hint={msg.rateHint}
                           />
                         )}
-                        <p className="quiet-note">
-                          Esses cenários não representam produtos, perfis de
-                          risco ou previsões de mercado. Impostos e taxas não
-                          são descontados automaticamente.
-                        </p>
+                        <p className="quiet-note">{msg.scenarioDisclaimer}</p>
                         <details className="advanced">
                           <summary>
-                            Ajustar hipóteses <span>Opcional</span>
+                            {msg.adjustAssumptions} <span>{msg.optional}</span>
                           </summary>
                           <div className="advanced-content">
                             <label className="check-card">
@@ -693,29 +663,23 @@ export default function App() {
                                 }
                               />
                               <span>
-                                <strong>
-                                  Considerar que os preços podem aumentar
-                                </strong>
-                                <small>
-                                  Mostra tudo em dinheiro de hoje: R$ 100 mil no
-                                  futuro podem comprar menos do que hoje. A meta
-                                  passa a representar o poder de compra atual.
-                                </small>
+                                <strong>{msg.pricesMayRise}</strong>
+                                <small>{msg.pricesMayRiseHint}</small>
                               </span>
                             </label>
                             <Field
-                              label="Aumento estimado dos preços por ano"
+                              label={msg.inflationLabel}
                               value={config.inflation * 100}
                               onChange={(v) => update("inflation", v / 100)}
-                              unit="% ao ano"
+                              unit={msg.perYearUnit}
                               min={-99}
                               max={1000}
                               onError={onError}
-                              hint="Hipótese de inflação. Afeta o resultado ao ativar a opção acima ou reajustar depósitos pela inflação."
+                              hint={msg.inflationHint}
                             />
                             <div className="field">
                               <label htmlFor="deposit-policy">
-                                Como seus depósitos mudam com o tempo?
+                                {msg.policyLabel}
                               </label>
                               <select
                                 id="deposit-policy"
@@ -735,7 +699,7 @@ export default function App() {
                                   );
                                 }}
                               >
-                                {Object.entries(policyNames).map(
+                                {Object.entries(msg.policies).map(
                                   ([id, label]) => (
                                     <option value={id} key={id}>
                                       {label}
@@ -743,15 +707,11 @@ export default function App() {
                                   ),
                                 )}
                               </select>
-                              <small>
-                                Aumentos anuais começam no depósito do mês 12 e
-                                se repetem a cada 12 meses. Os valores
-                                depositados são em reais de cada época.
-                              </small>
+                              <small>{msg.policyHint}</small>
                             </div>
                             {config.policy.tipo === "mensal_pct" && (
                               <Field
-                                label="Aumento dos depósitos por mês"
+                                label={msg.monthlyIncreaseLabel}
                                 value={config.policy.mensalPct * 100}
                                 onChange={(v) =>
                                   update("policy", {
@@ -759,7 +719,7 @@ export default function App() {
                                     mensalPct: v / 100,
                                   })
                                 }
-                                unit="% ao mês"
+                                unit={msg.perMonthUnit}
                                 min={-99}
                                 max={100}
                                 onError={onError}
@@ -767,7 +727,7 @@ export default function App() {
                             )}
                             {config.policy.tipo === "anual_pct" && (
                               <Field
-                                label="Aumento dos depósitos por ano"
+                                label={msg.annualIncreaseLabel}
                                 value={config.policy.anualPct * 100}
                                 onChange={(v) =>
                                   update("policy", {
@@ -775,7 +735,7 @@ export default function App() {
                                     anualPct: v / 100,
                                   })
                                 }
-                                unit="% ao ano"
+                                unit={msg.perYearUnit}
                                 min={-99}
                                 max={100}
                                 onError={onError}
@@ -783,7 +743,7 @@ export default function App() {
                             )}
                             {config.policy.tipo === "anual_real" && (
                               <Field
-                                label="Aumento extra acima da inflação"
+                                label={msg.extraIncreaseLabel}
                                 value={config.policy.realExtra * 100}
                                 onChange={(v) =>
                                   update("policy", {
@@ -791,7 +751,7 @@ export default function App() {
                                     realExtra: v / 100,
                                   })
                                 }
-                                unit="% ao ano"
+                                unit={msg.perYearUnit}
                                 min={-99}
                                 max={100}
                                 onError={onError}
@@ -806,25 +766,18 @@ export default function App() {
                                 }
                               />
                               <span>
-                                <strong>Guardar no início de cada mês</strong>
-                                <small>
-                                  Desmarcado: consideramos o depósito no fim do
-                                  mês.
-                                </small>
+                                <strong>{msg.depositAtBeginning}</strong>
+                                <small>{msg.depositAtBeginningHint}</small>
                               </span>
                             </label>
                             {config.goal === "time" &&
-                              field(
-                                "years",
-                                "Até quantos anos quer explorar?",
-                                {
-                                  unit: "anos",
-                                  min: 1,
-                                  max: 80,
-                                  integer: true,
-                                  hint: "Se a meta não for alcançada, mostraremos o resultado até esse limite.",
-                                },
-                              )}
+                              field("years", msg.maxYearsLabel, {
+                                unit: msg.yearsUnit,
+                                min: 1,
+                                max: 80,
+                                integer: true,
+                                hint: msg.maxYearsHint,
+                              })}
                             <label className="check-card">
                               <input
                                 type="checkbox"
@@ -832,24 +785,20 @@ export default function App() {
                                 onChange={(e) => setUseTable(e.target.checked)}
                               />
                               <span>
-                                <strong>
-                                  Usar uma inflação diferente em cada ano
-                                </strong>
-                                <small>
-                                  Opcional, para simulações mais detalhadas.
-                                </small>
+                                <strong>{msg.useTable}</strong>
+                                <small>{msg.useTableHint}</small>
                               </span>
                             </label>
                             {useTable && (
                               <div className="field">
                                 <label htmlFor="inflation-table">
-                                  Inflação de cada ano, em porcentagem
+                                  {msg.tableLabel}
                                 </label>
                                 <textarea
                                   id="inflation-table"
                                   value={tableText}
                                   onChange={(e) => setTableText(e.target.value)}
-                                  placeholder="4%; 5%; 3,5%"
+                                  placeholder={msg.tablePlaceholder}
                                   aria-invalid={!!tableError}
                                   aria-describedby="table-help"
                                 />
@@ -857,26 +806,21 @@ export default function App() {
                                   id="table-help"
                                   className={tableError ? "error" : ""}
                                 >
-                                  {tableError
-                                    ? "Informe até 80 taxas maiores que −100% e até 1.000%, separadas por ponto e vírgula."
-                                    : "Separe anos por ponto e vírgula ou uma linha por ano. A última taxa se repete nos anos seguintes."}
+                                  {tableError ? msg.tableError : msg.tableHint}
                                 </small>
                               </div>
                             )}
                           </div>
                         </details>
                         <div className="hypothesis-summary">
-                          <strong>O que seu resultado vai considerar</strong>
+                          <strong>{msg.summaryTitle}</strong>
                           <p>
-                            {config.compare
-                              ? "Três cenários, com 6% ao ano no resumo"
-                              : `${fmtPct(config.rate)} ao ano`}
-                            .{" "}
-                            {config.inflationAdjusted
-                              ? "Valores e meta em dinheiro de hoje"
-                              : "Valores futuros, sem descontar a inflação"}
-                            . {policyNames[config.policy.tipo]}. Depósito no{" "}
-                            {config.beginning ? "início" : "fim"} do mês.
+                            {msg.summary(
+                              config.compare ? null : percent(config.rate),
+                              config.inflationAdjusted,
+                              msg.policies[config.policy.tipo],
+                              config.beginning,
+                            )}
                           </p>
                         </div>
                       </div>
@@ -887,10 +831,10 @@ export default function App() {
                         className="secondary"
                         onClick={() => setStep(step - 1)}
                       >
-                        ← Voltar
+                        ← {msg.back}
                       </button>
                       <button type="submit" className="primary">
-                        {step === 1 ? "Continuar" : "Ver meu plano"}{" "}
+                        {step === 1 ? msg.continue : msg.seePlan}{" "}
                         <span aria-hidden="true">→</span>
                       </button>
                     </div>
@@ -902,7 +846,7 @@ export default function App() {
               <Suspense
                 fallback={
                   <section className="panel" role="status">
-                    Abrindo seu dashboard completo…
+                    {msg.openingDashboard}
                   </section>
                 }
               >
@@ -915,7 +859,7 @@ export default function App() {
                     setExperiment(null);
                     setUseTable(!!updated.inflationTable?.length);
                     setTableText(
-                      updated.inflationTable?.map(fmtPct).join("; ") ?? "",
+                      formatRateList(updated.inflationTable, locale),
                     );
                   }}
                 />
@@ -928,9 +872,7 @@ export default function App() {
                 <div className="results">
                   <section className="result-hero">
                     <div className="panel-top">
-                      <span className="eyebrow">
-                        SEU PLANO, UMA POSSIBILIDADE
-                      </span>
+                      <span className="eyebrow">{msg.planEyebrow}</span>
                       <span className="result-badge">{basis}</span>
                     </div>
                     <h2 ref={heading} tabIndex={-1}>
@@ -938,21 +880,30 @@ export default function App() {
                     </h2>
                     <p>
                       {active.goal === "grow"
-                        ? `Ao longo de ${active.years} anos, começando com ${money(active.initial)} e guardando inicialmente ${money(active.monthly)} por mês.`
+                        ? msg.introGrow(
+                            active.years,
+                            money(active.initial),
+                            money(active.monthly),
+                          )
                         : active.goal === "monthly"
-                          ? `Para ter ${money(active.target)} ao final de ${active.years} anos, começando com ${money(active.initial)}.`
-                          : `Para juntar ${money(active.target)}, começando com ${money(active.initial)} e guardando inicialmente ${money(active.monthly)} por mês.`}
+                          ? msg.introMonthly(
+                              money(active.target),
+                              active.years,
+                              money(active.initial),
+                            )
+                          : msg.introTime(
+                              money(active.target),
+                              money(active.initial),
+                              money(active.monthly),
+                            )}
                     </p>
-                    {active.inflationAdjusted && (
-                      <p>
-                        Meta e saldo em dinheiro de hoje. O depósito mensal é o
-                        valor em reais que você guardaria em cada mês.
-                      </p>
-                    )}
+                    {active.inflationAdjusted && <p>{msg.realValuesNote}</p>}
                     <div className="hero-foot">
                       <span>
-                        Hipótese de {fmtPct(active.rate)} ao ano ·{" "}
-                        {policyNames[active.policy.tipo].toLowerCase()}
+                        {msg.assumptionLine(
+                          percent(active.rate),
+                          msg.policies[active.policy.tipo],
+                        )}
                       </span>
                       <button
                         className="text-button"
@@ -961,21 +912,19 @@ export default function App() {
                           setStep(1);
                         }}
                       >
-                        Editar meu plano ↗
+                        {msg.editPlan} ↗
                       </button>
                     </div>
                   </section>
                   {!validResult ? (
                     <div className="notice" role="alert">
-                      {result.overflow
-                        ? "Os valores ultrapassam os limites numéricos da simulação. Reduza as taxas, o prazo ou os valores e tente novamente."
-                        : "Não encontramos um valor mensal dentro dos limites da simulação. Experimente uma meta menor ou um prazo diferente."}
+                      {result.overflow ? msg.overflow : msg.noMonthlyValue}
                       {experiment && (
                         <button
                           className="text-button"
                           onClick={() => setExperiment(null)}
                         >
-                          Voltar ao plano original
+                          {msg.backToOriginal}
                         </button>
                       )}
                     </div>
@@ -985,63 +934,65 @@ export default function App() {
                         <div className="section-heading">
                           <div>
                             <span className="eyebrow">
-                              CADA PARTE DO SEU PLANO
+                              {msg.evolutionEyebrow}
                             </span>
-                            <h3>Como seu dinheiro pode crescer</h3>
+                            <h3>{msg.evolutionTitle}</h3>
                           </div>
                           <span className="period-label">
                             {result.end.mes === 0
-                              ? "Hoje"
-                              : `Até ${duration(result.end.mes)}`}
+                              ? msg.today
+                              : msg.until(duration(result.end.mes))}
                           </span>
                         </div>
                         <div className="metrics">
                           <div>
                             <span>
                               <i className="dot deposit" />
-                              Dinheiro que você colocou
+                              {msg.deposited}
                             </span>
                             <strong>
                               {money(result.end.contribuicoesAcum)}
                             </strong>
                             <small>
-                              Valor inicial + depósitos
                               {active.inflationAdjusted
-                                ? ", trazidos para dinheiro de hoje"
-                                : ""}
+                                ? msg.initialPlusDepositsReal
+                                : msg.initialPlusDeposits}
                             </small>
                           </div>
                           <div>
                             <span>
                               <i className="dot earnings" />
                               {result.end.ganhosAcum < 0
-                                ? "Perda estimada"
-                                : "Rendimento estimado"}
+                                ? msg.estimatedLoss
+                                : msg.estimatedReturn}
                             </span>
                             <strong>{money(result.end.ganhosAcum)}</strong>
                             <small>
                               {active.inflationAdjusted
-                                ? "Variação além da inflação"
-                                : "Variação além do que você colocou"}
+                                ? msg.changeBeyondInflation
+                                : msg.changeBeyondDeposits}
                             </small>
                           </div>
                           <div>
-                            <span>Total estimado</span>
+                            <span>{msg.estimatedTotal}</span>
                             <strong>{money(result.end.saldo)}</strong>
-                            <small>Todos os valores no mesmo prazo</small>
+                            <small>{msg.sameTimeFrame}</small>
                           </div>
                         </div>
                         <div
                           className="chart"
                           role="img"
-                          aria-label={`Evolução até ${duration(result.end.mes)}: total ${money(result.end.saldo)}, dinheiro colocado ${money(result.end.contribuicoesAcum)} e rendimento ${money(result.end.ganhosAcum)}, ${basis}.`}
+                          aria-label={msg.chartLabel(
+                            duration(result.end.mes),
+                            money(result.end.saldo),
+                            money(result.end.contribuicoesAcum),
+                            money(result.end.ganhosAcum),
+                            basis,
+                          )}
                         >
                           <Suspense
                             fallback={
-                              <p className="quiet-note">
-                                Preparando o gráfico… Os valores já estão
-                                disponíveis acima.
-                              </p>
+                              <p className="quiet-note">{msg.preparingChart}</p>
                             }
                           >
                             <ProjectionChart
@@ -1054,19 +1005,12 @@ export default function App() {
                             />
                           </Suspense>
                         </div>
-                        <p className="quiet-note">
-                          Uma estimativa {basis}. Rendimentos variam e podem ser
-                          negativos. Impostos e taxas não são descontados
-                          automaticamente.
-                        </p>
+                        <p className="quiet-note">{msg.estimateNote(basis)}</p>
                       </section>
                       <section className="panel">
-                        <span className="eyebrow">EXPLORE SEM COMPROMISSO</span>
-                        <h3>E se eu mudar meu plano?</h3>
-                        <p className="section-intro">
-                          Veja o efeito de uma mudança por vez. Seu plano
-                          original fica preservado.
-                        </p>
+                        <span className="eyebrow">{msg.exploreEyebrow}</span>
+                        <h3>{msg.exploreTitle}</h3>
+                        <p className="section-intro">{msg.exploreText}</p>
                         <div className="experiment-buttons">
                           {submitted.goal !== "monthly" && (
                             <button
@@ -1078,7 +1022,7 @@ export default function App() {
                               }
                               disabled={submitted.monthly >= 1e12}
                             >
-                              + R$ 100 por mês
+                              {msg.more100}
                             </button>
                           )}
                           <button
@@ -1091,8 +1035,8 @@ export default function App() {
                             }
                           >
                             {submitted.goal === "time"
-                              ? "Explorar mais 2 anos"
-                              : "Esperar mais 2 anos"}
+                              ? msg.explore2Years
+                              : msg.wait2Years}
                           </button>
                           <button
                             aria-pressed={experiment === "lower"}
@@ -1102,26 +1046,47 @@ export default function App() {
                               )
                             }
                           >
-                            Rendimento menor (
-                            {fmtPct(Math.max(-0.99, submitted.rate - 0.02))} ao
-                            ano)
+                            {msg.lowerReturn(
+                              percent(Math.max(-0.99, submitted.rate - 0.02)),
+                            )}
                           </button>
                         </div>
                         <div className="experiment-feedback" role="status">
                           {!experiment
-                            ? "Escolha uma mudança para comparar com seu plano."
+                            ? msg.chooseChange
                             : active.goal === "monthly"
-                              ? `O valor mensal inicial muda de ${money(baseline.monthly ?? 0)} para ${money(result.monthly ?? 0)}.`
+                              ? msg.feedbackMonthly(
+                                  money(baseline.monthly ?? 0),
+                                  money(result.monthly ?? 0),
+                                )
                               : active.goal === "time"
-                                ? `Prazo original: ${baseline.monthTarget === null ? `meta não alcançada em ${submitted.years} anos` : duration(baseline.monthTarget)}. Nesta hipótese: ${result.monthTarget === null ? `meta não alcançada em ${active.years} anos` : duration(result.monthTarget)}.`
-                                : `O total muda de ${money(baseline.end.saldo)} em ${submitted.years} anos para ${money(result.end.saldo)} em ${active.years} anos — ${money(Math.abs(result.end.saldo - baseline.end.saldo))} ${result.end.saldo >= baseline.end.saldo ? "a mais" : "a menos"}.`}
+                                ? msg.feedbackTime(
+                                    baseline.monthTarget === null
+                                      ? msg.notReachedIn(submitted.years)
+                                      : duration(baseline.monthTarget),
+                                    result.monthTarget === null
+                                      ? msg.notReachedIn(active.years)
+                                      : duration(result.monthTarget),
+                                  )
+                                : msg.feedbackGrow(
+                                    money(baseline.end.saldo),
+                                    submitted.years,
+                                    money(result.end.saldo),
+                                    active.years,
+                                    money(
+                                      Math.abs(
+                                        result.end.saldo - baseline.end.saldo,
+                                      ),
+                                    ),
+                                    result.end.saldo >= baseline.end.saldo,
+                                  )}
                         </div>
                         {experiment && (
                           <button
                             className="text-button"
                             onClick={() => setExperiment(null)}
                           >
-                            Voltar ao plano original
+                            {msg.backToOriginal}
                           </button>
                         )}
                       </section>
@@ -1129,12 +1094,9 @@ export default function App() {
                   )}
                   {scenarios.length > 0 && (
                     <section className="panel">
-                      <span className="eyebrow">O RENDIMENTO NÃO É CERTO</span>
-                      <h3>Um plano, três hipóteses</h3>
-                      <p className="section-intro">
-                        Comparação do plano original. São exemplos ilustrativos,
-                        não uma faixa garantida de resultados.
-                      </p>
+                      <span className="eyebrow">{msg.scenariosEyebrow}</span>
+                      <h3>{msg.scenariosTitle}</h3>
+                      <p className="section-intro">{msg.scenariosText}</p>
                       <div className="scenario-grid">
                         {scenarios.map(({ rate, result: scenario }) => (
                           <div
@@ -1143,20 +1105,20 @@ export default function App() {
                           >
                             <span>
                               {rate === 0.06
-                                ? "HIPÓTESE ORIGINAL"
+                                ? msg.originalAssumption
                                 : rate < 0.06
-                                  ? "RENDIMENTO MENOR"
-                                  : "RENDIMENTO MAIOR"}
+                                  ? msg.lowerReturnTag
+                                  : msg.higherReturnTag}
                             </span>
                             <h4>
-                              {fmtPct(rate)} <small>ao ano</small>
+                              {percent(rate)} <small>{msg.perYear}</small>
                             </h4>
                             <strong>
                               {scenario.overflow || scenario.monthly === null
-                                ? "Fora dos limites"
+                                ? msg.outOfRange
                                 : submitted.goal === "time"
                                   ? scenario.monthTarget === null
-                                    ? "Meta não alcançada"
+                                    ? msg.goalNotReached
                                     : duration(scenario.monthTarget)
                                   : money(
                                       submitted.goal === "monthly"
@@ -1166,81 +1128,75 @@ export default function App() {
                             </strong>
                             <p>
                               {submitted.goal === "monthly"
-                                ? `por mês, inicialmente, por ${submitted.years} anos`
+                                ? msg.scenarioMonthly(submitted.years)
                                 : submitted.goal === "time"
-                                  ? `para sua meta; limite de ${submitted.years} anos`
-                                  : `ao final de ${submitted.years} anos`}
+                                  ? msg.scenarioTime(submitted.years)
+                                  : msg.scenarioGrow(submitted.years)}
                             </p>
                           </div>
                         ))}
                       </div>
                       <p className="quiet-note">
                         {submitted.inflationAdjusted
-                          ? "Resultados em dinheiro de hoje. As taxas acima são antes de descontar a inflação."
-                          : "Resultados em valores futuros, sem descontar a inflação."}
+                          ? msg.scenariosReal
+                          : msg.scenariosNominal}
                       </p>
                     </section>
                   )}
                   <section className="panel details-panel">
                     <details>
-                      <summary>Ver detalhes do cálculo</summary>
+                      <summary>{msg.calculationDetails}</summary>
                       <div className="details-body">
-                        <h3>Hipóteses desta simulação</h3>
+                        <h3>{msg.assumptionsTitle}</h3>
                         <ul>
-                          <li>
-                            Rendimento constante de {fmtPct(active.rate)} ao
-                            ano, convertido em uma taxa mensal equivalente.
-                          </li>
+                          <li>{msg.constantReturn(percent(active.rate))}</li>
                           <li>
                             {active.inflationAdjusted
-                              ? "Saldo e cada depósito convertidos para dinheiro de hoje; a meta também é em dinheiro de hoje."
-                              : "Saldo e meta em valores futuros. A inflação não é descontada do resultado."}
+                              ? msg.realDetail
+                              : msg.nominalDetail}
                           </li>
                           <li>
-                            Inflação:{" "}
                             {active.inflationTable?.length
-                              ? `${active.inflationTable.map(fmtPct).join("; ")} por ano, repetindo o último valor depois.`
-                              : `${fmtPct(active.inflation)} ao ano.`}
+                              ? msg.inflationTableDetail(
+                                  active.inflationTable.map(percent).join("; "),
+                                )
+                              : msg.inflationDetail(percent(active.inflation))}
                           </li>
                           <li>
-                            {policyNames[active.policy.tipo]}.{" "}
+                            {msg.policies[active.policy.tipo]}.{" "}
                             {active.policy.tipo === "mensal_pct"
-                              ? `${fmtPct(active.policy.mensalPct)} ao mês.`
+                              ? msg.policyRate.mensal_pct(
+                                  percent(active.policy.mensalPct),
+                                )
                               : active.policy.tipo === "anual_pct"
-                                ? `${fmtPct(active.policy.anualPct)} ao ano.`
+                                ? msg.policyRate.anual_pct(
+                                    percent(active.policy.anualPct),
+                                  )
                                 : active.policy.tipo === "anual_real"
-                                  ? `${fmtPct(active.policy.realExtra)} extra além da inflação.`
+                                  ? msg.policyRate.anual_real(
+                                      percent(active.policy.realExtra),
+                                    )
                                   : ""}{" "}
-                            Aumentos anuais nos meses 12, 24 e seguintes.
+                            {msg.annualIncreases}
                           </li>
-                          <li>
-                            Depósito no {active.beginning ? "início" : "fim"} do
-                            mês. O valor mensal informado é em reais da época de
-                            cada depósito.
-                          </li>
-                          <li>
-                            Sem impostos, taxas de administração ou mudanças
-                            imprevisíveis do mercado.
-                          </li>
+                          <li>{msg.depositTiming(active.beginning)}</li>
+                          <li>{msg.noCosts}</li>
                         </ul>
                         {validResult && (
                           <div
                             className="table-scroll"
                             tabIndex={0}
                             role="region"
-                            aria-label="Tabela da evolução do plano"
+                            aria-label={msg.tableRegion}
                           >
                             <table>
-                              <caption>
-                                Evolução {basis} — início, anos completos e
-                                último mês
-                              </caption>
+                              <caption>{msg.tableCaption(basis)}</caption>
                               <thead>
                                 <tr>
-                                  <th scope="col">Momento</th>
-                                  <th scope="col">Você colocou</th>
-                                  <th scope="col">Rendimento</th>
-                                  <th scope="col">Total</th>
+                                  <th scope="col">{msg.moment}</th>
+                                  <th scope="col">{msg.youPutIn}</th>
+                                  <th scope="col">{msg.earnings}</th>
+                                  <th scope="col">{msg.total}</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -1267,19 +1223,16 @@ export default function App() {
                   </section>
                   <div className="result-actions">
                     <button className="primary" onClick={save}>
-                      Salvar neste dispositivo <span aria-hidden="true">↓</span>
+                      {msg.saveHere} <span aria-hidden="true">↓</span>
                     </button>
                     <button className="secondary" onClick={() => setStep(0)}>
-                      Explorar outra pergunta
+                      {msg.anotherQuestion}
                     </button>
                     <button className="text-button" onClick={clear}>
-                      Remover plano salvo
+                      {msg.removeSaved}
                     </button>
                   </div>
-                  <p className="quiet-note">
-                    O salvamento guarda o plano original, sem as experiências
-                    temporárias. Disponível apenas neste navegador.
-                  </p>
+                  <p className="quiet-note">{msg.saveNote}</p>
                 </div>
               )
             )}
@@ -1290,7 +1243,7 @@ export default function App() {
             <Suspense
               fallback={
                 <section className="panel" role="status">
-                  Abrindo planejamento da aposentadoria…
+                  {msg.openingRetirement}
                 </section>
               }
             >
@@ -1301,39 +1254,36 @@ export default function App() {
         <section className="learning-strip">
           <div>
             <span>01</span>
-            <h3>Você decide o começo.</h3>
-            <p>Não existe um valor mínimo para explorar seu plano.</p>
+            <h3>{msg.learnStartTitle}</h3>
+            <p>{msg.learnStartText}</p>
           </div>
           <div>
             <span>02</span>
-            <h3>O tempo faz diferença.</h3>
-            <p>Compare prazos e veja como cada escolha muda a estimativa.</p>
+            <h3>{msg.learnTimeTitle}</h3>
+            <p>{msg.learnTimeText}</p>
           </div>
           <div>
             <span>03</span>
-            <h3>Entenda antes de investir.</h3>
-            <p>
-              O simulador ajuda a planejar. Ele não escolhe investimentos por
-              você.
-            </p>
+            <h3>{msg.learnUnderstandTitle}</h3>
+            <p>{msg.learnUnderstandText}</p>
           </div>
         </section>
       </main>
       <footer>
         <span>
-          seu próximo passo <span aria-hidden="true">↗</span>
+          {msg.brandLead} {msg.brandStrong} <span aria-hidden="true">↗</span>
         </span>
         <p>
-          Uma ferramenta para explorar possibilidades.
+          {msg.footerPurpose}
           <br />
-          Simulações educativas, sem garantia de rendimento.
+          {msg.footerDisclaimer}
         </p>
         <a
           href="https://github.com/g0dswer/Simulador-de-Investimentos"
           target="_blank"
           rel="noreferrer"
         >
-          Sobre o projeto ↗
+          {msg.aboutProject} ↗
         </a>
       </footer>
     </div>
