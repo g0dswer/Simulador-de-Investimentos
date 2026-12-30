@@ -8,7 +8,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { fmtBRL, mesesParaAnosMeses, ProjecaoDado } from "./lib/calculos";
+import { useI18n } from "./i18n";
+import { ProjecaoDado } from "./lib/calculos";
 
 /** Loaded only after a plan is requested, keeping the beginner form light. */
 export default function ProjectionChart({
@@ -19,8 +20,8 @@ export default function ProjectionChart({
   target?: number;
 }) {
   const lastMonth = data[data.length - 1]?.mes ?? 0;
-  const compact = (value: number) =>
-    `R$ ${new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(value)}`;
+  const { messages, money, compactMoney, duration } = useI18n();
+  const msg = messages.chart;
   return (
     <ResponsiveContainer width="100%" height="100%">
       <AreaChart
@@ -43,9 +44,7 @@ export default function ProjectionChart({
           type="number"
           domain={[0, Math.max(1, lastMonth)]}
           tickFormatter={(m) =>
-            m === 0
-              ? "Hoje"
-              : `${Math.floor(m / 12)}a${m % 12 ? ` ${m % 12}m` : ""}`
+            m === 0 ? msg.today : msg.axisTime(Math.floor(m / 12), m % 12)
           }
           tickCount={5}
           minTickGap={28}
@@ -54,16 +53,16 @@ export default function ProjectionChart({
           tick={{ fill: "#65756b", fontSize: 11 }}
         />
         <YAxis
-          tickFormatter={compact}
+          tickFormatter={compactMoney}
           width={78}
           axisLine={false}
           tickLine={false}
           tick={{ fill: "#65756b", fontSize: 11 }}
         />
         <Tooltip
-          formatter={(v: number) => fmtBRL(v)}
+          formatter={(v: number) => money(v)}
           labelFormatter={(m) =>
-            Number(m) === 0 ? "Hoje" : mesesParaAnosMeses(Number(m))
+            Number(m) === 0 ? msg.today : duration(Number(m))
           }
           contentStyle={{
             borderRadius: 12,
@@ -78,7 +77,7 @@ export default function ProjectionChart({
             strokeDasharray="5 5"
             ifOverflow="extendDomain"
             label={{
-              value: "Sua meta",
+              value: msg.goal,
               position: "insideTopRight",
               fill: "#7a591c",
               fontSize: 12,
@@ -88,7 +87,7 @@ export default function ProjectionChart({
         <Area
           type="monotone"
           dataKey="saldo"
-          name="Total estimado"
+          name={msg.total}
           stroke="#28765c"
           strokeWidth={3}
           fill="url(#balance-fill)"
@@ -97,7 +96,7 @@ export default function ProjectionChart({
         <Area
           type="monotone"
           dataKey="contribuicoesAcum"
-          name="Dinheiro que você colocou"
+          name={msg.deposited}
           stroke="#83949e"
           strokeWidth={2}
           strokeDasharray="5 4"

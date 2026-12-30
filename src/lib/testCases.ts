@@ -7,21 +7,25 @@ import {
   taxaNecessaria,
   approxEq
 } from "./calculos";
+import type { Locale } from "../i18n/format";
+import { MESSAGES } from "../i18n/messages";
 
 export type TestRes = { nome: string; passou: boolean; detalhe?: string };
 
-export function rodarTestes(): TestRes[] {
+export function rodarTestes(locale: Locale = "pt-BR"): TestRes[] {
+  const { nomes, pontos } = MESSAGES[locale].builtInTests;
+  const [zeroMeses, trezeMeses] = [0, 13].map((n) => mesesParaAnosMeses(n, locale));
   const T: TestRes[] = [];
 
-  T.push({ nome: "0 meses", passou: mesesParaAnosMeses(0) === "0 meses", detalhe: mesesParaAnosMeses(0) });
-  T.push({ nome: "13 meses", passou: mesesParaAnosMeses(13) === "1 ano e 1 mês", detalhe: mesesParaAnosMeses(13) });
+  T.push({ nome: nomes.zeroMonths, passou: zeroMeses === (locale === "en" ? "0 months" : "0 meses"), detalhe: zeroMeses });
+  T.push({ nome: nomes.thirteenMonths, passou: trezeMeses === (locale === "en" ? "1 year and 1 month" : "1 ano e 1 mês"), detalhe: trezeMeses });
   const tabelaParsed = parseInflacaoTabela("0,04, 0,05, 0,035, 0,04");
   T.push({
-    nome: "Tabela de inflação com decimal por vírgula",
+    nome: nomes.inflationTable,
     passou: tabelaParsed.length === 4 && tabelaParsed.every((valor, index) => approxEq(valor, [0.04, 0.05, 0.035, 0.04][index])),
     detalhe: tabelaParsed.join(", ")
   });
-  T.push({ nome: "Anos para meses (zero)", passou: anosParaMeses(0) === 0, detalhe: String(anosParaMeses(0)) });
+  T.push({ nome: nomes.yearsToMonths, passou: anosParaMeses(0) === 0, detalhe: String(anosParaMeses(0)) });
 
   const p1 = calcularProjecao({
     montanteInicial: 0,
@@ -33,7 +37,7 @@ export function rodarTestes(): TestRes[] {
     usarTaxaReal: false,
     inflacaoAnual: 0
   });
-  T.push({ nome: "Projeção sem juros (início)", passou: p1.mesAlvo === 12, detalhe: String(p1.mesAlvo) });
+  T.push({ nome: nomes.noInterestBeginning, passou: p1.mesAlvo === 12, detalhe: String(p1.mesAlvo) });
 
   const p2 = calcularProjecao({
     montanteInicial: 0,
@@ -45,7 +49,7 @@ export function rodarTestes(): TestRes[] {
     usarTaxaReal: false,
     inflacaoAnual: 0
   });
-  T.push({ nome: "Projeção sem juros (fim)", passou: p2.mesAlvo === 12, detalhe: String(p2.mesAlvo) });
+  T.push({ nome: nomes.noInterestEnd, passou: p2.mesAlvo === 12, detalhe: String(p2.mesAlvo) });
 
   const aNec = aporteNecessario({
     montanteInicial: 0,
@@ -57,7 +61,7 @@ export function rodarTestes(): TestRes[] {
     inflacaoAnual: 0
   });
   T.push({
-    nome: "Aporte necessário (taxa zero)",
+    nome: nomes.requiredContribution,
     passou: aNec !== null && approxEq(aNec, 100),
     detalhe: aNec === null ? "null" : aNec.toFixed(4)
   });
@@ -72,7 +76,7 @@ export function rodarTestes(): TestRes[] {
     inflacaoAnual: 0
   });
   T.push({
-    nome: "Taxa necessária ~0",
+    nome: nomes.requiredRate,
     passou: tNec !== null && Math.abs(tNec) < 1e-4,
     detalhe: tNec === null ? "null" : tNec.toExponential(2)
   });
@@ -98,7 +102,7 @@ export function rodarTestes(): TestRes[] {
   const esperado = vfInicial + vfAportes;
   const passou = approxEq(sim.dados[n].saldo, esperado, 1e-9);
   T.push({
-    nome: "Fechada vs simulação (início)",
+    nome: nomes.closedForm,
     passou,
     detalhe: `${sim.dados[n].saldo.toFixed(2)} vs ${esperado.toFixed(2)}`
   });
@@ -113,7 +117,7 @@ export function rodarTestes(): TestRes[] {
     usarTaxaReal: false,
     inflacaoAnual: 0
   });
-  T.push({ nome: "Meta não alcançada (limite curto)", passou: p3.mesAlvo === null });
+  T.push({ nome: nomes.goalNotReached, passou: p3.mesAlvo === null });
 
   const gMensal = 0.01;
   const n12 = 12;
@@ -131,7 +135,7 @@ export function rodarTestes(): TestRes[] {
   });
   const somaGeom = base * ((Math.pow(1 + gMensal, n12) - 1) / gMensal);
   T.push({
-    nome: "Crescimento mensal (r=0)",
+    nome: nomes.monthlyGrowth,
     passou: approxEq(simVar1.dados[n12].saldo, somaGeom, 1e-9),
     detalhe: `${simVar1.dados[n12].saldo.toFixed(2)} vs ${somaGeom.toFixed(2)}`
   });
@@ -149,7 +153,7 @@ export function rodarTestes(): TestRes[] {
   });
   const esperado2 = 11 * 100 + 110 + 11 * 110 + 121;
   T.push({
-    nome: "Reajuste anual 10% no mês 12/24 (r=0)",
+    nome: nomes.annualAdjustment,
     passou: approxEq(simVar2.dados[24].saldo, esperado2, 1e-9),
     detalhe: `${simVar2.dados[24].saldo.toFixed(2)} vs ${esperado2.toFixed(2)}`
   });
@@ -168,7 +172,7 @@ export function rodarTestes(): TestRes[] {
   });
   const esperado3 = 11 * 100 + 110 + 11 * 110 + 110;
   T.push({
-    nome: "Reajuste por inflação tabelada (r=0)",
+    nome: nomes.tableAdjustment,
     passou: approxEq(simVar3.dados[24].saldo, esperado3, 1e-9),
     detalhe: `${simVar3.dados[24].saldo.toFixed(2)} vs ${esperado3.toFixed(2)}`
   });
@@ -185,7 +189,7 @@ export function rodarTestes(): TestRes[] {
     inflacaoTabela: [0.12]
   });
   T.push({
-    nome: "Taxa real com inflação=nominal (12m)",
+    nome: nomes.realRate,
     passou: approxEq(simVar4.dados[12].saldo, 10000, 1e-6),
     detalhe: `${simVar4.dados[12].saldo.toFixed(2)} vs 10000.00`
   });
@@ -200,7 +204,7 @@ export function rodarTestes(): TestRes[] {
     inflacaoAnual: 0.12
   });
   T.push({
-    nome: "Taxa necessária real sem dupla inflação",
+    nome: nomes.requiredRealRate,
     passou: tNecReal !== null && approxEq(tNecReal, 0.12, 1e-7),
     detalhe: tNecReal === null ? "null" : tNecReal.toFixed(8)
   });
@@ -216,9 +220,9 @@ export function rodarTestes(): TestRes[] {
     inflacaoAnual: 0
   });
   T.push({
-    nome: "Projeção de horizonte zero sem mês oculto",
+    nome: nomes.zeroHorizon,
     passou: anosParaMeses(0) === 0 && pZero.dados.length === 1 && pZero.dados[0].saldo === 100,
-    detalhe: `${pZero.dados.length} ponto(s)`
+    detalhe: pontos(pZero.dados.length)
   });
 
   const simVar5 = calcularProjecao({
@@ -235,7 +239,7 @@ export function rodarTestes(): TestRes[] {
   const ap11 = simVar5.dados[11].aporte;
   const ap12 = simVar5.dados[12].aporte;
   T.push({
-    nome: "Reajuste em 12 (não em 11)",
+    nome: nomes.adjustmentMonth,
     passou: approxEq(ap11, 100) && approxEq(ap12, 110),
     detalhe: `${ap11.toFixed(2)} -> ${ap12.toFixed(2)}`
   });
@@ -253,7 +257,7 @@ export function rodarTestes(): TestRes[] {
   });
   const ap12r = simVar6.dados[12].aporte;
   T.push({
-    nome: "Anual real = inflação + extra",
+    nome: nomes.annualReal,
     passou: approxEq(ap12r, 100 * 1.071, 1e-6),
     detalhe: ap12r.toFixed(4)
   });

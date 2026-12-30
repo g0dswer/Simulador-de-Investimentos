@@ -12,6 +12,27 @@
  * available to fund withdrawals.
  */
 
+/** Codes, not text: the interface translates them (see src/i18n). */
+export type RetirementReason =
+  | "overflow"
+  | "noRetirementPeriod"
+  | "unfundedBeforeRetirement"
+  | "reserveTooLarge"
+  | "perpetuityConditions"
+  | "perpetualReserveTooLarge"
+  | "invalidConfig";
+
+export type RetirementIssue =
+  | { code: "invalid" | "notObject" | "endsBeforeStart"; field: string }
+  | { code: "mustExceed"; field: string; other: string }
+  | { code: "overflow" };
+
+export type RetirementDiagnostic =
+  | RetirementReason
+  | "invalidProjection"
+  | "illiquidNotUsed"
+  | "reserveDepleted";
+
 export type RetirementPhase = "accumulation" | "retirement";
 
 export type RetirementCashflow = {
@@ -100,7 +121,7 @@ export type RetirementStrategyResult = {
   kind: "consume" | "preserve";
   preserveMode: "lifespan" | "perpetuity";
   available: boolean;
-  reason?: string;
+  reason?: RetirementReason;
   /** Reserve required at retirement for the base withdrawal and terminal goal. */
   requiredReserve: number | null;
   /** Extra monthly contribution needed, assuming no extra lump sum. */
@@ -120,7 +141,7 @@ export type RetirementStrategyResult = {
 
 export type RetirementProjection = {
   valid: boolean;
-  errors: string[];
+  errors: RetirementIssue[];
   points: RetirementProjectionPoint[];
   /** Alias for consumers that call the series `series`. */
   series: RetirementProjectionPoint[];
@@ -147,7 +168,7 @@ export type RetirementAnalysis = {
   series: RetirementProjectionPoint[];
   consume: RetirementStrategyResult;
   preserve: RetirementStrategyResult;
-  diagnostics: string[];
+  diagnostics: RetirementDiagnostic[];
 };
 
 const MAX_AGE = 150;
@@ -221,47 +242,50 @@ function ageInMonths(age: number): number {
   return Math.floor(age * 12 + EPS);
 }
 
-function isValidCashflow(value: unknown, index: number): string[] {
+function isValidCashflow(value: unknown, index: number): RetirementIssue[] {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return [`cashflows[${index}] precisa ser um objeto`];
+    return [{ code: "notObject", field: `cashflows[${index}]` }];
   }
   const row = value as Record<string, unknown>;
-  const errors: string[] = [];
+  const errors: RetirementIssue[] = [];
   if (!finite(row.startAge) || row.startAge < 0 || row.startAge > MAX_AGE) {
-    errors.push(`cashflows[${index}].startAge inválido`);
+    errors.push({ code: "invalid", field: `cashflows[${index}].startAge` });
   }
   if (!finite(row.endAge) || row.endAge < 0 || row.endAge > MAX_AGE) {
-    errors.push(`cashflows[${index}].endAge inválido`);
+    errors.push({ code: "invalid", field: `cashflows[${index}].endAge` });
   }
   if (finite(row.startAge) && finite(row.endAge) && row.endAge < row.startAge) {
-    errors.push(`cashflows[${index}] termina antes de começar`);
+    errors.push({
+      code: "endsBeforeStart",
+      field: `cashflows[${index}]`,
+    });
   }
   for (const key of ["contribution", "withdrawal"]) {
     if (row[key] !== undefined && !nonNegative(row[key])) {
-      errors.push(`cashflows[${index}].${key} inválido`);
+      errors.push({ code: "invalid", field: `cashflows[${index}].${key}` });
     }
   }
   for (const key of ["indexContribution", "indexWithdrawal"]) {
     if (row[key] !== undefined && typeof row[key] !== "boolean") {
-      errors.push(`cashflows[${index}].${key} inválido`);
+      errors.push({ code: "invalid", field: `cashflows[${index}].${key}` });
     }
   }
   if (row.id !== undefined && typeof row.id !== "string") {
-    errors.push(`cashflows[${index}].id inválido`);
+    errors.push({ code: "invalid", field: `cashflows[${index}].id` });
   }
   if (row.label !== undefined && typeof row.label !== "string") {
-    errors.push(`cashflows[${index}].label inválido`);
+    errors.push({ code: "invalid", field: `cashflows[${index}].label` });
   }
   return errors;
 }
 
-function validateStrategy(value: unknown): string[] {
+function validateStrategy(value: unknown): RetirementIssue[] {
   if (value === undefined) return [];
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return ["strategy precisa ser um objeto"];
+    return [{ code: "notObject", field: "strategy" }];
   }
   const strategy = value as Record<string, unknown>;
-  const errors: string[] = [];
+  const errors: RetirementIssue[] = [];
   for (const key of [
     "requiredReserve",
     "additionalMonthly",
@@ -269,7 +293,7 @@ function validateStrategy(value: unknown): string[] {
     "maxMonthlyWithdrawal",
   ]) {
     if (strategy[key] !== undefined && !nonNegative(strategy[key])) {
-      errors.push(`strategy.${key} inválido`);
+      errors.push({ code: "invalid", field: `strategy.${key}` });
     }
   }
   if (
@@ -277,18 +301,18 @@ function validateStrategy(value: unknown): string[] {
     strategy.preserveMode !== "lifespan" &&
     strategy.preserveMode !== "perpetuity"
   ) {
-    errors.push("strategy.preserveMode inválido");
+    errors.push({ code: "invalid", field: "strategy.preserveMode" });
   }
   return errors;
 }
 
 /** Return all domain errors without throwing or silently correcting input. */
-export function validateRetirementConfig(config: unknown): string[] {
+export function validateRetirementConfig(config: unknown): RetirementIssue[] {
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
-    return ["configuração de aposentadoria precisa ser um objeto"];
+    return [{ code: "notObject", field: "config" }];
   }
   const value = config as Record<string, unknown>;
-  const errors: string[] = [];
+  const errors: RetirementIssue[] = [];
   const ages: Array<[string, unknown]> = [
     ["currentAge", value.currentAge],
     ["retirementAge", value.retirementAge],
@@ -296,7 +320,7 @@ export function validateRetirementConfig(config: unknown): string[] {
   ];
   for (const [key, raw] of ages) {
     if (!finite(raw) || raw < 0 || raw > MAX_AGE) {
-      errors.push(`${key} inválido`);
+      errors.push({ code: "invalid", field: key });
     }
   }
   if (
@@ -304,14 +328,22 @@ export function validateRetirementConfig(config: unknown): string[] {
     finite(value.retirementAge) &&
     value.retirementAge <= value.currentAge
   ) {
-    errors.push("retirementAge precisa ser maior que currentAge");
+    errors.push({
+      code: "mustExceed",
+      field: "retirementAge",
+      other: "currentAge",
+    });
   }
   if (
     finite(value.retirementAge) &&
     finite(value.lifeExpectancy) &&
     value.lifeExpectancy <= value.retirementAge
   ) {
-    errors.push("lifeExpectancy precisa ser maior que retirementAge");
+    errors.push({
+      code: "mustExceed",
+      field: "lifeExpectancy",
+      other: "retirementAge",
+    });
   }
 
   const amounts = [
@@ -323,36 +355,37 @@ export function validateRetirementConfig(config: unknown): string[] {
     "monthlyWithdrawal",
   ];
   for (const key of amounts) {
-    if (!nonNegative(value[key])) errors.push(`${key} inválido`);
+    if (!nonNegative(value[key])) errors.push({ code: "invalid", field: key });
   }
   if (value.income !== undefined && !nonNegative(value.income))
-    errors.push("income inválido");
+    errors.push({ code: "invalid", field: "income" });
   if (value.expenses !== undefined && !nonNegative(value.expenses))
-    errors.push("expenses inválido");
+    errors.push({ code: "invalid", field: "expenses" });
 
   for (const key of ["annualReturn", "inflation", "postRetirementReturn"]) {
-    if (!validRate(value[key])) errors.push(`${key} inválido`);
+    if (!validRate(value[key])) errors.push({ code: "invalid", field: key });
   }
   if (value.cdiRate !== undefined && !validRate(value.cdiRate))
-    errors.push("cdiRate inválido");
+    errors.push({ code: "invalid", field: "cdiRate" });
   if (
     value.returnOverCdi !== undefined &&
     !validCdiPercentage(value.returnOverCdi)
   )
-    errors.push("returnOverCdi inválido");
+    errors.push({ code: "invalid", field: "returnOverCdi" });
   for (const key of [
     "differentPostRetirementRate",
     "indexContributions",
     "indexWithdrawals",
   ]) {
-    if (typeof value[key] !== "boolean") errors.push(`${key} inválido`);
+    if (typeof value[key] !== "boolean")
+      errors.push({ code: "invalid", field: key });
   }
   if (value.cashflows !== undefined) {
     if (
       !Array.isArray(value.cashflows) ||
       value.cashflows.length > MAX_CASHFLOWS
     ) {
-      errors.push("cashflows inválido");
+      errors.push({ code: "invalid", field: "cashflows" });
     } else {
       value.cashflows.forEach((row, index) =>
         errors.push(...isValidCashflow(row, index)),
@@ -618,7 +651,7 @@ function fallbackStrategy(
   kind: "consume" | "preserve",
   mode: "lifespan" | "perpetuity",
   startingReserve: number,
-  reason: string,
+  reason: RetirementReason,
 ): RetirementStrategyResult {
   return {
     kind,
@@ -653,14 +686,14 @@ function strategyResults(
   const preRate = realMonthlyRate(config.annualReturn, config.inflation);
 
   if (base.overflowed) {
-    const reason = "a projeção excedeu o limite numérico seguro";
+    const reason = "overflow";
     return {
       consume: fallbackStrategy("consume", mode, start, reason),
       preserve: fallbackStrategy("preserve", mode, start, reason),
     };
   }
   if (postMonths <= 0) {
-    const reason = "o período após a aposentadoria precisa ter ao menos um mês";
+    const reason = "noRetirementPeriod";
     return {
       consume: fallbackStrategy("consume", mode, start, reason),
       preserve: fallbackStrategy("preserve", mode, start, reason),
@@ -768,9 +801,8 @@ function strategyResults(
 
   const baseAccumulation = simulateAccumulation(0);
   const baseScenarioFeasible = !base.depleted && baseAccumulation.feasible;
-  const preRetirementReason = baseAccumulation.feasible
-    ? undefined
-    : "o cenário base tem retiradas não financiadas antes da aposentadoria";
+  const preRetirementReason: RetirementReason | undefined =
+    baseAccumulation.feasible ? undefined : "unfundedBeforeRetirement";
 
   const solveMaxWithdrawal = (
     terminal: number,
@@ -808,19 +840,14 @@ function strategyResults(
       "consume",
       mode,
       start,
-      "a reserva necessária excede o limite numérico seguro",
+      "reserveTooLarge",
     );
     unavailable.baseScenarioFeasible = baseScenarioFeasible;
     unavailable.projectedShortfall = base.totalWithdrawalShortfall;
     unavailable.depleted = base.depleted;
     return {
       consume: unavailable,
-      preserve: fallbackStrategy(
-        "preserve",
-        mode,
-        start,
-        "a reserva necessária excede o limite numérico seguro",
-      ),
+      preserve: fallbackStrategy("preserve", mode, start, "reserveTooLarge"),
     };
   }
   const consumeAdditionalMonthly = solveAdditionalMonthly(consumeReserve);
@@ -854,7 +881,7 @@ function strategyResults(
         "preserve",
         mode,
         start,
-        "preservação perpétua exige retirada indexada e taxa real mensal positiva",
+        "perpetuityConditions",
       );
       preserve.reason = preRetirementReason ?? preserve.reason;
       preserve.baseScenarioFeasible = baseScenarioFeasible;
@@ -871,7 +898,7 @@ function strategyResults(
           "preserve",
           mode,
           start,
-          "a reserva perpétua excede o limite numérico seguro",
+          "perpetualReserveTooLarge",
         );
         preserve.reason = preRetirementReason ?? preserve.reason;
         preserve.baseScenarioFeasible = baseScenarioFeasible;
@@ -904,12 +931,7 @@ function strategyResults(
       preserveTerminal,
     );
     if (preserveReserve >= MAX_RESULT || !finite(preserveReserve)) {
-      preserve = fallbackStrategy(
-        "preserve",
-        mode,
-        start,
-        "a reserva necessária excede o limite numérico seguro",
-      );
+      preserve = fallbackStrategy("preserve", mode, start, "reserveTooLarge");
       preserve.reason = preRetirementReason ?? preserve.reason;
       preserve.baseScenarioFeasible = baseScenarioFeasible;
       preserve.projectedShortfall = base.totalWithdrawalShortfall;
@@ -948,13 +970,13 @@ export function projectRetirement(
       "consume",
       "lifespan",
       0,
-      "configuração inválida",
+      "invalidConfig",
     );
     const unavailablePreserve = fallbackStrategy(
       "preserve",
       "lifespan",
       0,
-      "configuração inválida",
+      "invalidConfig",
     );
     return {
       valid: false,
@@ -980,8 +1002,8 @@ export function projectRetirement(
   const safe = normalizeConfig(config);
   const base = projectSeries(safe);
   const strategies = strategyResults(safe, base);
-  const projectionErrors = base.overflowed
-    ? ["a projeção excedeu o limite numérico seguro"]
+  const projectionErrors: RetirementIssue[] = base.overflowed
+    ? [{ code: "overflow" }]
     : [];
   return {
     valid: projectionErrors.length === 0,
@@ -1009,15 +1031,13 @@ export function analyzeRetirement(
   config: RetirementConfig,
 ): RetirementAnalysis {
   const projection = projectRetirement(config);
-  const diagnostics: string[] = [];
-  if (!projection.valid) diagnostics.push(...projection.errors);
+  const diagnostics: RetirementDiagnostic[] = [];
+  if (!projection.valid) diagnostics.push("invalidProjection");
   if (projection.illiquidAssets > 0) {
-    diagnostics.push(
-      "ativos ilíquidos não foram usados para financiar retiradas",
-    );
+    diagnostics.push("illiquidNotUsed");
   }
   if (projection.depleted) {
-    diagnostics.push("a reserva líquida se esgota antes do fim do horizonte");
+    diagnostics.push("reserveDepleted");
   }
   if (projection.preserve.available === false && projection.preserve.reason) {
     diagnostics.push(projection.preserve.reason);

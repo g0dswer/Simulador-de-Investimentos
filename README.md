@@ -35,6 +35,13 @@ As taxas são hipóteses educativas, não previsões ou produtos. Não há desco
 automático de impostos ou custos. Valores fora do domínio numérico são
 recusados. O roteiro de avaliação com iniciantes está em `docs/UX_VALIDATION.md`.
 
+## Idiomas
+
+O botão no topo alterna entre português e inglês e guarda a escolha neste
+navegador. Os textos ficam em `src/i18n/pt.ts` e `src/i18n/en.ts`; se faltar uma
+tradução, o build falha. Em inglês, os campos do guia usam `1,000.50`; os valores
+continuam em reais. Nomes de cenários salvos pelo usuário não são traduzidos.
+
 ## Desenvolvimento local
 
 Requer Node.js 22.12 ou superior.

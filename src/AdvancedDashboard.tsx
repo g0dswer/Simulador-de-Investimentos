@@ -13,10 +13,6 @@ import {
   PoliticaAporte,
   aporteNecessario as coreAporte,
   calcularProjecao as coreProjection,
-  fmtBRL,
-  fmtPct,
-  mesesParaAnosMeses,
-  parseInflacaoTabela,
   inflacaoMensalDoMes,
   taxaNecessaria as coreTaxa,
 } from "./lib/calculos";
@@ -27,6 +23,12 @@ import {
   projectPlan,
   sanitizeConfig,
 } from "./lib/planner";
+import {
+  convertDecimalList,
+  formatRateList,
+  parseDecimalList,
+} from "./i18n/format";
+import { type Messages, useI18n } from "./i18n";
 import "./advanced-dashboard.css";
 
 // Preserve the original dashboard UI while sharing today's-money semantics with the guide.
@@ -98,6 +100,8 @@ function taxaNecessaria(p: Parameters<typeof coreTaxa>[0]) {
   }
   return hi;
 }
+
+type NoticeKey = keyof Messages["advanced"]["notices"];
 
 const MIN_RATE = -0.999999;
 const MAX_RATE = 10;
@@ -264,16 +268,18 @@ export default function AdvancedDashboard({
   onChange: (config: PlannerConfig) => void;
   session?: DashboardSession;
 }) {
+  const { locale, messages, money, percent, monthsText } = useI18n();
+  const msg = messages.advanced;
   const [seed] = useState(() => {
     const cfg = sanitizeConfig(initialConfig);
     const result = cfg.goal === "monthly" ? projectPlan(cfg) : null;
     return { ...cfg, monthly: result?.monthly ?? cfg.monthly };
   });
-  const [notice, setNotice] = useState(() =>
+  const [notice, setNotice] = useState<NoticeKey | null>(() =>
     initialConfig.goal === "monthly" &&
     projectPlan(initialConfig).monthly === null
-      ? "Não foi possível calcular o aporte para a meta. Ajuste os parâmetros abaixo."
-      : "",
+      ? "unavailable"
+      : null,
   );
   const titleRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -297,15 +303,23 @@ export default function AdvancedDashboard({
     !!seed.inflationTable?.length,
   );
   const [inflacaoTabelaStr, setInflacaoTabelaStr] = useState(
-    seed.inflationTable?.map((v) => `${v * 100}%`).join("; ") ?? "",
+    formatRateList(seed.inflationTable, locale),
   );
   const inflacaoTabela = useMemo(
     () =>
-      parseInflacaoTabela(inflacaoTabelaStr).filter(
+      parseDecimalList(inflacaoTabelaStr, locale).filter(
         (value) => value > MIN_RATE && value <= MAX_RATE,
       ),
-    [inflacaoTabelaStr],
+    [inflacaoTabelaStr, locale],
   );
+
+  const tableLocale = useRef(locale);
+  useEffect(() => {
+    const previous = tableLocale.current;
+    if (previous === locale) return;
+    tableLocale.current = locale;
+    setInflacaoTabelaStr((text) => convertDecimalList(text, previous, locale));
+  }, [locale]);
 
   const [tipoAporte, setTipoAporte] = useState<PoliticaAporte["tipo"]>(
     seed.policy.tipo,
@@ -359,18 +373,18 @@ export default function AdvancedDashboard({
         "simulador_plano_v3",
         JSON.stringify(current),
       );
-      setNotice("Parâmetros salvos neste dispositivo.");
+      setNotice("saved");
     } catch {
-      setNotice("O navegador não permitiu salvar os parâmetros.");
+      setNotice("saveFailed");
     }
   };
   const limparConfig = () => {
     try {
       window.localStorage.removeItem("simulador_plano_v3");
       window.localStorage.removeItem("simulador_meta_config_v2");
-      setNotice("Parâmetros salvos removidos. A simulação aberta foi mantida.");
+      setNotice("removed");
     } catch {
-      setNotice("O navegador não permitiu remover os parâmetros salvos.");
+      setNotice("removeFailed");
     }
   };
 
@@ -495,13 +509,7 @@ export default function AdvancedDashboard({
   const exportarCSV = () => {
     if (typeof window === "undefined") return;
     const linhas = [
-      [
-        "mes",
-        "aporte_mes",
-        "saldo",
-        "contribuicoes_acumuladas",
-        "ganhos_acumulados",
-      ],
+      msg.csvHeader,
       ...dados.map((d) => [
         d.mes,
         d.aporte,
@@ -515,23 +523,23 @@ export default function AdvancedDashboard({
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "projecao_meta_patrimonial.csv";
+    a.download = msg.csvFile;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     window.URL.revokeObjectURL(url);
   };
 
-  const naoAtingida = "> limite";
+  const naoAtingida = msg.beyondLimit;
   const mesesAteMetaTexto =
-    mesAlvo !== null ? mesesParaAnosMeses(mesAlvo) : naoAtingida;
+    mesAlvo !== null ? monthsText(mesAlvo) : naoAtingida;
 
   const [testeResultados, setTesteResultados] = useState<TestRes[] | null>(
     null,
   );
   useEffect(() => {
-    setTesteResultados(rodarTestes());
-  }, []);
+    setTesteResultados(rodarTestes(locale));
+  }, [locale]);
 
   const [tab, setTab] = useState<
     "planejar" | "sensibilidade" | "dados" | "testes"
@@ -546,23 +554,16 @@ export default function AdvancedDashboard({
   return (
     <div className="legacy-app-shell">
       <header className="legacy-app-header" ref={titleRef} tabIndex={-1}>
-        <div style={{ fontSize: 22, fontWeight: 600 }}>
-          Simulador de Meta Patrimonial
-        </div>
+        <div style={{ fontSize: 22, fontWeight: 600 }}>{msg.title}</div>
       </header>
 
-      {notice && <div role="status">{notice}</div>}
-      {dados.length === 0 && (
-        <div role="alert">
-          Os parâmetros ultrapassam os limites da simulação. Reduza os valores,
-          taxas ou prazo.
-        </div>
-      )}
+      {notice && <div role="status">{msg.notices[notice]}</div>}
+      {dados.length === 0 && <div role="alert">{msg.outOfRange}</div>}
       <div className="legacy-app-layout">
-        <Section title="Parâmetros">
+        <Section title={msg.parameters}>
           <div className="legacy-parameter-fields">
             <NumberField
-              label="Montante inicial"
+              label={msg.initialAmount}
               value={montanteInicial}
               onChange={setMontanteInicial}
               prefix="R$"
@@ -571,7 +572,7 @@ export default function AdvancedDashboard({
               max={MAX_MONEY}
             />
             <NumberField
-              label="Aporte mensal (base)"
+              label={msg.monthlyContribution}
               value={aporteMensal}
               onChange={setAporteMensal}
               prefix="R$"
@@ -585,7 +586,7 @@ export default function AdvancedDashboard({
                 htmlFor="legacy-policy"
                 style={{ fontSize: 13, color: "#475569" }}
               >
-                Reajuste do aporte
+                {msg.contributionAdjustment}
               </label>
               <select
                 id="legacy-policy"
@@ -601,67 +602,59 @@ export default function AdvancedDashboard({
                   width: "100%",
                 }}
               >
-                <option value="constante">Sem reajuste (constante)</option>
-                <option value="mensal_pct">
-                  Crescimento mensal (% ao mês)
-                </option>
-                <option value="anual_pct">
-                  Reajuste anual (% ao ano, meses 12/24/...)
-                </option>
-                <option value="anual_inflacao">
-                  Reajuste anual pela inflação (12/24/...)
-                </option>
-                <option value="anual_real">
-                  Reajuste anual: inflação + extra real (12/24/...)
-                </option>
+                <option value="constante">{msg.policyConstant}</option>
+                <option value="mensal_pct">{msg.policyMonthly}</option>
+                <option value="anual_pct">{msg.policyAnnual}</option>
+                <option value="anual_inflacao">{msg.policyInflation}</option>
+                <option value="anual_real">{msg.policyReal}</option>
               </select>
             </div>
 
             {tipoAporte === "mensal_pct" && (
               <NumberField
-                label="Crescimento mensal"
+                label={msg.monthlyGrowth}
                 value={mensalPct}
                 onChange={setMensalPct}
                 step={0.001}
                 min={MIN_RATE}
                 max={MAX_RATE}
-                suffix="(decimal, ex.: 0,01)"
+                suffix={msg.decimal001}
               />
             )}
             {tipoAporte === "anual_pct" && (
               <NumberField
-                label="Reajuste anual"
+                label={msg.annualAdjustment}
                 value={anualPct}
                 onChange={setAnualPct}
                 step={0.005}
                 min={MIN_RATE}
                 max={MAX_RATE}
-                suffix="(decimal, ex.: 0,10)"
+                suffix={msg.decimal010}
               />
             )}
             {tipoAporte === "anual_real" && (
               <NumberField
-                label="Extra real anual"
+                label={msg.annualRealExtra}
                 value={realExtra}
                 onChange={setRealExtra}
                 step={0.005}
                 min={MIN_RATE}
                 max={MAX_RATE}
-                suffix="(decimal, ex.: 0,02)"
+                suffix={msg.decimal002}
               />
             )}
 
             <NumberField
-              label="Rentabilidade anual"
+              label={msg.annualReturn}
               value={rentabAnual}
               onChange={setRentabAnual}
               step={0.005}
               min={MIN_RATE}
               max={MAX_RATE}
-              suffix="(decimal, ex.: 0,12)"
+              suffix={msg.decimal012}
             />
             <NumberField
-              label="Meta de patrimônio"
+              label={msg.wealthGoal}
               value={meta}
               onChange={setMeta}
               step={1000}
@@ -672,10 +665,10 @@ export default function AdvancedDashboard({
 
             <div className="legacy-field-group legacy-range-field">
               <label style={{ fontSize: 13, color: "#475569" }}>
-                Limite de anos para simulação: {anosLimite}
+                {msg.yearLimit}: {anosLimite}
               </label>
               <input
-                aria-label="Limite de anos para simulação"
+                aria-label={msg.yearLimit}
                 type="range"
                 min={1}
                 max={80}
@@ -694,10 +687,10 @@ export default function AdvancedDashboard({
               style={{ justifyContent: "space-between" }}
             >
               <label style={{ fontSize: 13, color: "#475569" }}>
-                Contribuição no início do mês
+                {msg.contributeAtBeginning}
               </label>
               <input
-                aria-label="Contribuição no início do mês"
+                aria-label={msg.contributeAtBeginning}
                 type="checkbox"
                 checked={contribuicaoNoInicio}
                 onChange={(e) => setContribuicaoNoInicio(e.target.checked)}
@@ -709,13 +702,13 @@ export default function AdvancedDashboard({
               style={{ justifyContent: "space-between" }}
             >
               <label
-                title="Usa (1+nominal)/(1+inflação_do_mês)-1 para cada mês"
+                title={msg.realRateFormula}
                 style={{ fontSize: 13, color: "#475569" }}
               >
-                Usar taxa real (ajustada pela inflação)
+                {msg.useRealRate}
               </label>
               <input
-                aria-label="Usar taxa real (ajustada pela inflação)"
+                aria-label={msg.useRealRate}
                 type="checkbox"
                 checked={usarTaxaReal}
                 onChange={(e) => setUsarTaxaReal(e.target.checked)}
@@ -723,13 +716,13 @@ export default function AdvancedDashboard({
             </Row>
 
             <NumberField
-              label="Inflação anual (padrão)"
+              label={msg.defaultInflation}
               value={inflacaoAnual}
               onChange={setInflacaoAnual}
               step={0.005}
               min={MIN_RATE}
               max={MAX_RATE}
-              suffix="(decimal, ex.: 0,04)"
+              suffix={msg.decimal004}
             />
 
             <Row
@@ -737,10 +730,10 @@ export default function AdvancedDashboard({
               style={{ justifyContent: "space-between" }}
             >
               <label style={{ fontSize: 13, color: "#475569" }}>
-                Usar tabela de inflação anual
+                {msg.useInflationTable}
               </label>
               <input
-                aria-label="Usar tabela de inflação anual"
+                aria-label={msg.useInflationTable}
                 type="checkbox"
                 checked={usaTabelaInflacao}
                 onChange={(e) => setUsaTabelaInflacao(e.target.checked)}
@@ -749,14 +742,14 @@ export default function AdvancedDashboard({
             {usaTabelaInflacao && (
               <div className="legacy-field-group legacy-inflation-table-field">
                 <label style={{ fontSize: 13, color: "#475569" }}>
-                  Valores anuais (decimais) separados por vírgula/linha
+                  {msg.tableLabel}
                 </label>
                 <textarea
                   className="legacy-inflation-table-input"
                   value={inflacaoTabelaStr}
                   onChange={(e) => setInflacaoTabelaStr(e.target.value)}
-                  placeholder="Ex.: 0,04, 0,05, 0,035, 0,04"
-                  aria-label="Valores anuais de inflação"
+                  placeholder={msg.tablePlaceholder}
+                  aria-label={msg.tableInput}
                   style={{
                     minHeight: 90,
                     padding: 8,
@@ -765,8 +758,7 @@ export default function AdvancedDashboard({
                   }}
                 />
                 <div style={{ fontSize: 12, color: "#64748b" }}>
-                  Ao acabar a lista, repete o último valor para os anos
-                  seguintes.
+                  {msg.tableHint}
                 </div>
               </div>
             )}
@@ -781,7 +773,7 @@ export default function AdvancedDashboard({
                   background: "#f8fafc",
                 }}
               >
-                Salvar parâmetros
+                {msg.saveParameters}
               </button>
               <button
                 onClick={limparConfig}
@@ -792,52 +784,51 @@ export default function AdvancedDashboard({
                   background: "#f8fafc",
                 }}
               >
-                Limpar salvos
+                {msg.clearSaved}
               </button>
             </div>
           </div>
         </Section>
 
         <div className="legacy-content-stack">
-          <Section title="Resumo da simulação">
+          <Section title={msg.summary}>
             <div className="legacy-summary-grid">
               <div>
                 <div style={{ fontSize: 13, color: "#475569" }}>
-                  Tempo até alcançar a meta
+                  {msg.timeToGoal}
                 </div>
                 <div style={{ fontSize: 24, fontWeight: 700 }}>
                   {mesesAteMetaTexto}
                 </div>
                 <div style={{ fontSize: 12, color: "#64748b" }}>
-                  Limite analisado: {anosLimite}{" "}
-                  {anosLimite === 1 ? "ano" : "anos"}.
+                  {msg.analyzedLimit(anosLimite)}
                 </div>
               </div>
               <div>
                 <div style={{ fontSize: 13, color: "#475569" }}>
-                  Saldo final no limite
+                  {msg.finalBalance}
                 </div>
                 <div style={{ fontSize: 24, fontWeight: 700 }}>
-                  {fmtBRL(dados[dados.length - 1]?.saldo ?? 0)}
+                  {money(dados[dados.length - 1]?.saldo ?? 0)}
                 </div>
                 <div style={{ fontSize: 12, color: "#64748b" }}>
-                  Inclui ganhos e contribuições.
+                  {msg.finalBalanceHint}
                 </div>
               </div>
               <div>
                 <div style={{ fontSize: 13, color: "#475569" }}>
-                  Contribuições acumuladas
+                  {msg.totalContributions}
                 </div>
                 <div style={{ fontSize: 24, fontWeight: 700 }}>
-                  {fmtBRL(dados[dados.length - 1]?.contribuicoesAcum ?? 0)}
+                  {money(dados[dados.length - 1]?.contribuicoesAcum ?? 0)}
                 </div>
               </div>
               <div>
                 <div style={{ fontSize: 13, color: "#475569" }}>
-                  Ganhos acumulados
+                  {msg.totalGains}
                 </div>
                 <div style={{ fontSize: 24, fontWeight: 700 }}>
-                  {fmtBRL(dados[dados.length - 1]?.ganhosAcum ?? 0)}
+                  {money(dados[dados.length - 1]?.ganhosAcum ?? 0)}
                 </div>
               </div>
             </div>
@@ -876,10 +867,12 @@ export default function AdvancedDashboard({
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis
                     dataKey="mes"
-                    tickFormatter={(m) => `${Math.floor(m / 12)}a ${m % 12}m`}
+                    tickFormatter={(m) =>
+                      msg.axisTime(Math.floor(m / 12), m % 12)
+                    }
                   />
                   <YAxis
-                    tickFormatter={(v) => fmtBRL(v).replace("R$\u00a0", "R$ ")}
+                    tickFormatter={(v) => money(v).replace("R$\u00a0", "R$ ")}
                     width={95}
                   />
                   <ChartTooltip
@@ -887,19 +880,19 @@ export default function AdvancedDashboard({
                       const ponto = p?.payload as any;
                       const extra =
                         ponto?.aporte !== undefined
-                          ? `\nAporte do mês: ${fmtBRL(ponto.aporte)}`
+                          ? `\n${msg.tooltipContribution(money(ponto.aporte))}`
                           : "";
-                      return [`${fmtBRL(v as number)}${extra}`, name];
+                      return [`${money(v as number)}${extra}`, name];
                     }}
                     labelFormatter={(m: any) =>
-                      `Mês ${m} (${mesesParaAnosMeses(m)})`
+                      msg.tooltipMonth(m, monthsText(m))
                     }
                   />
                   <Legend />
                   <Area
                     type="monotone"
                     dataKey="saldo"
-                    name="Saldo"
+                    name={msg.balance}
                     stroke="#2563eb"
                     fill="url(#g1)"
                     strokeWidth={2}
@@ -907,7 +900,7 @@ export default function AdvancedDashboard({
                   <Area
                     type="monotone"
                     dataKey="contribuicoesAcum"
-                    name="Contribuições acumuladas"
+                    name={msg.totalContributions}
                     stroke="#10b981"
                     fill="url(#g2)"
                     strokeWidth={2}
@@ -915,7 +908,7 @@ export default function AdvancedDashboard({
                   <Area
                     type="monotone"
                     dataKey="ganhosAcum"
-                    name="Ganhos acumulados"
+                    name={msg.totalGains}
                     stroke="#f59e0b"
                     fill="url(#g3)"
                     strokeWidth={2}
@@ -929,20 +922,18 @@ export default function AdvancedDashboard({
             >
               {usarTaxaReal ? (
                 <>
-                  Simulação em termos reais: inflação mensal média ≈{" "}
-                  {fmtPct(taxaMensalInflacaoMedia)}; nominal mensal ≈{" "}
-                  {fmtPct(taxaMensalNominalConst)}.
+                  {msg.realNote(
+                    percent(taxaMensalInflacaoMedia),
+                    percent(taxaMensalNominalConst),
+                  )}
                 </>
               ) : (
-                <>
-                  Simulação em termos nominais: taxa mensal nominal ≈{" "}
-                  {fmtPct(taxaMensalNominalConst)}.
-                </>
+                <>{msg.nominalNote(percent(taxaMensalNominalConst))}</>
               )}
             </div>
           </Section>
 
-          <nav className="legacy-tab-list" aria-label="Seções da simulação">
+          <nav className="legacy-tab-list" aria-label={msg.tabList}>
             {(["planejar", "sensibilidade", "dados", "testes"] as const).map(
               (t) => (
                 <button
@@ -956,21 +947,21 @@ export default function AdvancedDashboard({
                     background: tab === t ? "#e2e8f0" : "#f8fafc",
                   }}
                 >
-                  {t}
+                  {msg.tabs[t]}
                 </button>
               ),
             )}
           </nav>
 
           {tab === "planejar" && (
-            <Section title="Planejar por prazo">
+            <Section title={msg.planByTime}>
               <div className="legacy-planning-grid">
                 <div className="legacy-planning-field">
                   <label style={{ fontSize: 13, color: "#475569" }}>
-                    Prazo desejado (anos)
+                    {msg.desiredTime}
                   </label>
                   <input
-                    aria-label="Prazo desejado em anos"
+                    aria-label={msg.desiredTimeLabel}
                     className="legacy-range-input"
                     type="range"
                     min={1}
@@ -984,30 +975,29 @@ export default function AdvancedDashboard({
                     }
                   />
                   <div style={{ fontSize: 12, color: "#64748b" }}>
-                    {prazoDesejado} {prazoDesejado === 1 ? "ano" : "anos"}
+                    {msg.years(prazoDesejado)}
                   </div>
                 </div>
                 <div className="legacy-planning-result">
                   <div style={{ fontSize: 13, color: "#475569" }}>
-                    Aporte mensal necessário (base)
+                    {msg.requiredContribution}
                   </div>
                   <div style={{ fontSize: 22, fontWeight: 700 }}>
-                    {aporteParaPrazo === null ? "—" : fmtBRL(aporteParaPrazo)}
+                    {aporteParaPrazo === null ? "—" : money(aporteParaPrazo)}
                   </div>
                   <div style={{ fontSize: 12, color: "#64748b" }}>
-                    Respeita a política de reajuste e a tabela de inflação (se
-                    ativa).
+                    {msg.requiredContributionHint}
                   </div>
                 </div>
                 <div className="legacy-planning-result">
                   <div style={{ fontSize: 13, color: "#475569" }}>
-                    Taxa anual necessária
+                    {msg.requiredRate}
                   </div>
                   <div style={{ fontSize: 22, fontWeight: 700 }}>
-                    {taxaParaPrazo === null ? "—" : fmtPct(taxaParaPrazo)}
+                    {taxaParaPrazo === null ? "—" : percent(taxaParaPrazo)}
                   </div>
                   <div style={{ fontSize: 12, color: "#64748b" }}>
-                    Mantendo a política de aportes selecionada.
+                    {msg.requiredRateHint}
                   </div>
                 </div>
               </div>
@@ -1015,13 +1005,12 @@ export default function AdvancedDashboard({
           )}
 
           {tab === "sensibilidade" && (
-            <Section title="Análise de sensibilidade (tempo até a meta)">
+            <Section title={msg.sensitivityTitle}>
               <div
                 className="legacy-section-hint"
                 style={{ fontSize: 12, color: "#64748b", marginBottom: 8 }}
               >
-                Linhas: variação do aporte mensal base (−20% a +20%). Colunas:
-                variação da rentabilidade anual (−2 a +2 p.p.).
+                {msg.sensitivityHint}
               </div>
               <div className="legacy-table-scroll">
                 <table
@@ -1037,7 +1026,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Aporte mensal base
+                        {msg.baseContribution}
                       </th>
                       {[-0.02, -0.01, 0, 0.01, 0.02].map((vr) => (
                         <th
@@ -1048,13 +1037,14 @@ export default function AdvancedDashboard({
                             textAlign: "center",
                           }}
                         >
-                          {(
-                            Math.min(
-                              10,
-                              Math.max(-0.999999, rentabAnual + vr),
-                            ) * 100
-                          ).toFixed(2)}
-                          % a.a.
+                          {msg.perYearRate(
+                            (
+                              Math.min(
+                                10,
+                                Math.max(-0.999999, rentabAnual + vr),
+                              ) * 100
+                            ).toFixed(2),
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -1063,7 +1053,7 @@ export default function AdvancedDashboard({
                     {sensibilidades.map((linha, i) => (
                       <tr key={i}>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {fmtBRL(
+                          {money(
                             Math.min(
                               MAX_MONEY,
                               aporteMensal * (1 + [-0.2, -0.1, 0, 0.1, 0.2][i]),
@@ -1081,7 +1071,7 @@ export default function AdvancedDashboard({
                           >
                             {cel.meses === null
                               ? naoAtingida
-                              : mesesParaAnosMeses(cel.meses)}
+                              : monthsText(cel.meses)}
                           </td>
                         ))}
                       </tr>
@@ -1093,7 +1083,7 @@ export default function AdvancedDashboard({
           )}
 
           {tab === "dados" && (
-            <Section title="Dados e exportação">
+            <Section title={msg.dataTitle}>
               <div className="legacy-action-row" style={{ marginBottom: 8 }}>
                 <button
                   disabled={dados.length === 0}
@@ -1105,7 +1095,7 @@ export default function AdvancedDashboard({
                     background: "#f8fafc",
                   }}
                 >
-                  Exportar CSV
+                  {msg.exportCsv}
                 </button>
               </div>
               <div
@@ -1135,7 +1125,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Mês
+                        {msg.month}
                       </th>
                       <th
                         style={{
@@ -1144,7 +1134,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Aporte do mês
+                        {msg.monthContribution}
                       </th>
                       <th
                         style={{
@@ -1153,7 +1143,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Saldo
+                        {msg.balance}
                       </th>
                       <th
                         style={{
@@ -1162,7 +1152,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Contribuições acumuladas
+                        {msg.totalContributions}
                       </th>
                       <th
                         style={{
@@ -1171,7 +1161,7 @@ export default function AdvancedDashboard({
                           textAlign: "left",
                         }}
                       >
-                        Ganhos acumulados
+                        {msg.totalGains}
                       </th>
                     </tr>
                   </thead>
@@ -1179,19 +1169,19 @@ export default function AdvancedDashboard({
                     {dados.map((d) => (
                       <tr key={d.mes}>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {d.mes} ({mesesParaAnosMeses(d.mes)})
+                          {d.mes} ({monthsText(d.mes)})
                         </td>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {fmtBRL(d.aporte)}
+                          {money(d.aporte)}
                         </td>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {fmtBRL(d.saldo)}
+                          {money(d.saldo)}
                         </td>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {fmtBRL(d.contribuicoesAcum)}
+                          {money(d.contribuicoesAcum)}
                         </td>
                         <td style={{ border: "1px solid #e2e8f0", padding: 6 }}>
-                          {fmtBRL(d.ganhosAcum)}
+                          {money(d.ganhosAcum)}
                         </td>
                       </tr>
                     ))}
@@ -1202,10 +1192,10 @@ export default function AdvancedDashboard({
           )}
 
           {tab === "testes" && (
-            <Section title="Testes automatizados (embutidos)">
+            <Section title={msg.testsTitle}>
               <div className="legacy-action-row" style={{ marginBottom: 8 }}>
                 <button
-                  onClick={() => setTesteResultados(rodarTestes())}
+                  onClick={() => setTesteResultados(rodarTestes(locale))}
                   style={{
                     padding: "8px 12px",
                     borderRadius: 8,
@@ -1213,7 +1203,7 @@ export default function AdvancedDashboard({
                     background: "#f8fafc",
                   }}
                 >
-                  Reexecutar testes
+                  {msg.rerunTests}
                 </button>
               </div>
               <div style={{ display: "grid", gap: 6 }}>
